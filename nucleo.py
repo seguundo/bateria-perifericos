@@ -8,7 +8,7 @@ import time
 import traceback
 
 APP = "Bateria dos Periféricos"
-VERSAO = "1.3.0"
+VERSAO = "1.3.1"
 ORDEM_TIPO = {"headset": 0, "mouse": 1, "teclado": 2, "controle": 3, "bluetooth": 4}
 REPO = "seguundo/bateria-perifericos"          # onde procurar versão nova (troque se fizer um fork)
 PASTA_DADOS = os.path.join(os.environ.get("APPDATA", "."), "BateriaPerifericos")

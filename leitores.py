@@ -11,6 +11,7 @@ import ctypes
 import json
 import os
 import subprocess
+import threading
 import time
 import uuid
 from ctypes import wintypes as wt
@@ -23,16 +24,29 @@ from nucleo import atualiza, espera, some, some_todos
 SEM_JANELA = subprocess.CREATE_NO_WINDOW
 
 
+# A hidapi não aguenta duas threads listando, abrindo ou fechando aparelhos ao mesmo tempo: corrompe a
+# memória e o Windows derruba o programa (0xC0000374). Todo enumerate/open/close passa por esta trava.
+# A leitura (h.read) fica de fora: cada thread lê só o próprio aparelho e não pode segurar as outras.
+_TRAVA_HID = threading.Lock()
+
+
+def _lista(vid, pid=0):
+    with _TRAVA_HID:
+        return hid.enumerate(vid, pid)
+
+
 def _abre(caminho):
-    h = hid.device()
-    h.open_path(caminho)
-    return h
+    with _TRAVA_HID:
+        h = hid.device()
+        h.open_path(caminho)
+        return h
 
 
 def _fecha(*handles):
     for h in handles:
         try:
-            h.close()
+            with _TRAVA_HID:
+                h.close()
         except Exception:
             pass
 
@@ -49,7 +63,7 @@ def le_attack_shark():
     while not nucleo.parar.is_set():
         abertos = []
         try:
-            for d in hid.enumerate(0x1D57, 0xFA60):
+            for d in _lista(0x1D57, 0xFA60):
                 # só o canal do fabricante (usage page 0x0A), nunca o de teclado/mídia/mouse:
                 # o programa não precisa (nem deve) ver teclas
                 if d["interface_number"] == 2 and (d["usage_page"] == 0x0A or d["usage_page"] >= 0xFF00):
@@ -323,7 +337,7 @@ def le_logitech():
         vistos = set()
         try:
             grupos = {}
-            for d in hid.enumerate(0x046D, 0):
+            for d in _lista(0x046D, 0):
                 if d["usage_page"] == 0xFF00 and d["usage"] in (1, 2):   # canais HID++ do fabricante (nunca teclas)
                     chave_usb = (d["product_id"], d["serial_number"], d["interface_number"])
                     grupos.setdefault(chave_usb, {})[d["usage"]] = d["path"]
@@ -451,7 +465,7 @@ def le_razer():
         vistos = set()
         try:
             feitos = set()
-            for d in hid.enumerate(0x1532, 0):
+            for d in _lista(0x1532, 0):
                 pid = d["product_id"]
                 if pid in feitos or pid not in RAZER:
                     continue

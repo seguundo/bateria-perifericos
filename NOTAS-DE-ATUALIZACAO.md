@@ -1,5 +1,9 @@
 # Notas de atualização
 
+## 1.3.1 (17/12/2026): não fecha mais sozinho
+
+- **Correção:** o programa podia fechar sozinho de vez em quando. Os leitores da Logitech e da Razer procuravam aparelhos no mesmo instante, e a biblioteca USB (hidapi) não aguenta isso. Agora um espera o outro.
+
 ## 1.3.0 (26/11/2026): carga do headset, painel com gráfico e avisos novos
 
 - **Headset Corsair carregando:** o iCUE não informa isso, então o programa deduz pela subida firme da % (leva uns 10 min para perceber; ainda não conferido com o headset na tomada). Com isso aparecem o raio, o aviso de carga completa e a previsão de carga.
