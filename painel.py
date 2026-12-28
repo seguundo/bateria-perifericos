@@ -139,3 +139,64 @@ def desenha(v, pontos, previsao, escala, claro, fonte, agora=None, glifo="", sem
             c.ellipse((x - esp / 2, y - esp / 2, x + esp / 2, y + esp / 2), fill=verde if p[2] else azul)
     img.alpha_composite(camada.resize((w, h), Image.LANCZOS))
     return img
+
+
+def desenha_saude(linhas, escala, claro, fonte):
+    """Relatório de saúde: linhas = [(nome, glifo, nucleo.saude(chave))]. Um cartão por periférico."""
+    import nucleo
+
+    def e(x):
+        return round(x * escala)
+
+    fundo = (249, 249, 249, 252) if claro else (43, 43, 43, 252)
+    borda = (0, 0, 0, 45) if claro else (255, 255, 255, 35)
+    forte = (0, 0, 0, 255) if claro else (255, 255, 255, 255)
+    apoio = (90, 90, 90, 255) if claro else (200, 200, 200, 255)
+    grade = (225, 225, 225, 255) if claro else (72, 72, 72, 255)
+    azul = (0, 95, 184, 255) if claro else (96, 205, 255, 255)
+    azul_fraco = tuple((a * 45 + b * 55) // 100 for a, b in zip(azul[:3], fundo)) + (255,)
+    cores = {"bom": (15, 123, 15, 255) if claro else (108, 203, 95, 255),
+             "ruim": (196, 43, 28, 255) if claro else (255, 110, 100, 255), "neutro": apoio}
+    pad, alt = e(16), e(84)
+    w, h = e(440), e(52) + alt * max(1, len(linhas)) + e(30)
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=e(9), fill=fundo, outline=borda)
+    f_tit, f_forte = fonte(e(15), "Semibold Text"), fonte(e(13), "Semibold Text")
+    f_txt, f_eixo = fonte(e(12), "Regular"), fonte(e(11), "Regular")
+    d.text((pad, e(27)), "Saúde das baterias", font=f_tit, fill=forte, anchor="lm")
+    if not linhas:
+        d.text((pad, e(80)), "Nenhum periférico encontrado ainda.", font=f_txt, fill=apoio, anchor="lm")
+    x_meses = w - pad - e(150)
+    for i, (nome, glifo, s) in enumerate(linhas):
+        y = e(52) + i * alt
+        d.line((pad, y, w - pad, y), fill=grade, width=max(1, e(1)))
+        try:
+            d.text((pad, y + e(20)), glifo, font=ImageFont.truetype("SegoeIcons.ttf", e(17)), fill=forte, anchor="lm")
+        except OSError:
+            pass
+        while d.textlength(nome, font=f_forte) > x_meses - pad - e(33) and len(nome) > 4:
+            nome = nome[:-2] + "…"
+        d.text((pad + e(25), y + e(20)), nome, font=f_forte, fill=forte, anchor="lm")
+        dura = f"Carga cheia: ≈ {round(s['dura'])} h de uso" if s and s["dura"] else "Carga cheia: —"
+        d.text((pad, y + e(43)), dura, font=f_txt, fill=forte, anchor="lm")
+        frase, tom = nucleo.texto_saude(s)
+        d.text((pad, y + e(63)), frase, font=f_txt, fill=cores[tom], anchor="lm")
+        # duração mês a mês: uma barrinha por mês, com as horas em cima
+        meses = s["meses"] if s else []
+        if tom == "ruim":                      # a frase é comprida: as barras sobem para não encostar nela
+            base, teto = y + e(38), y + e(20)
+        else:
+            base, teto = y + e(62), y + e(22)
+        maior = max((m[1] for m in meses), default=1)
+        for n, (mes, horas) in enumerate(meses):
+            x = w - pad - e(25) * (len(meses) - n)
+            topo = base - (base - teto) * horas / maior
+            d.rounded_rectangle((x + e(4), topo, x + e(21), base), radius=min(e(3), int((base - topo) / 2)),
+                                fill=azul if n == len(meses) - 1 else azul_fraco)
+            d.text((x + e(12.5), topo - e(7)), f"{round(horas)}", font=f_eixo, fill=apoio, anchor="mm")
+            d.text((x + e(12.5), base + e(9)), nucleo.MESES[int(mes[5:]) - 1][:3], font=f_eixo, fill=apoio, anchor="mm")
+    y = h - e(30)
+    d.line((pad, y, w - pad, y), fill=grade, width=max(1, e(1)))
+    d.text((pad, y + e(15)), "Barras: horas de uso por carga, mês a mês.", font=f_eixo, fill=apoio, anchor="lm")
+    return img

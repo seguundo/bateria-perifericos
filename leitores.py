@@ -18,6 +18,7 @@ from ctypes import wintypes as wt
 
 import hid
 
+import marcas
 import nucleo
 from nucleo import atualiza, espera, some, some_todos
 
@@ -665,4 +666,4 @@ def _resiliente(leitor):
 
 
 LEITORES = [_resiliente(f) for f in (le_attack_shark, le_corsair_void, le_corsair, le_bluetooth, le_logitech,
-                                     le_razer, le_headsetcontrol)]
+                                     le_razer, le_headsetcontrol, marcas.le_marcas)]

@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import atalho  # noqa: E402
 import bateria  # noqa: E402
 import leitores  # noqa: E402
+import marcas  # noqa: E402
 import nucleo  # noqa: E402
 import painel  # noqa: E402
 
@@ -35,6 +36,7 @@ def escreve(caminho, texto):
 
 def zera():
     nucleo._cfg, nucleo._cfg_sujo, nucleo._hist, nucleo._hist_sujo = None, False, None, False
+    nucleo._saude, nucleo._saude_suja = None, False
     nucleo.estado.clear()
     for n in os.listdir(nucleo.PASTA_DADOS) if os.path.isdir(nucleo.PASTA_DADOS) else []:
         os.remove(os.path.join(nucleo.PASTA_DADOS, n))
@@ -362,6 +364,183 @@ class TestaVersao140(unittest.TestCase):
         larguras = {e: bateria.desenha_faixa(itens, 48, 1.25, 15, e)[0].width for e in ("numero", "pilha", "compacto")}
         self.assertGreater(larguras["pilha"], larguras["numero"])
         self.assertGreater(larguras["pilha"], larguras["compacto"])
+
+
+class TestaSaude(unittest.TestCase):
+    AGORA = time.mktime((2026, 12, 28, 12, 0, 0, 0, 0, -1))
+
+    def setUp(self):
+        zera()
+
+    def dias(self, blocos):
+        """blocos: [(dias atrás do começo, quantos dias, horas que a carga dura)], 5 h de uso por dia."""
+        hoje = nucleo._dia(self.AGORA)
+        return {nucleo._mais_dias(hoje, -(atras - i)): [5, 500 / dura] for atras, n, dura in blocos for i in range(n)}
+
+    def test_gasto_por_dia_separa_os_dias(self):
+        base = time.mktime((2026, 3, 1, 22, 0, 0, 0, 0, -1))
+        g = nucleo.gasto_por_dia([[int(base + i * 600), 90 - i, 0] for i in range(25)])      # 6 %/h, das 22 h às 2 h
+        self.assertEqual(set(g), {"2026-03-01", "2026-03-02"})
+        self.assertAlmostEqual(sum(v[1] for v in g.values()) / sum(v[0] for v in g.values()), 6, delta=0.1)
+
+    def test_queda_aparece_e_bateria_boa_nao(self):
+        nucleo._saude = {"ruim": self.dias([(200, 30, 20), (30, 30, 13)]), "boa": self.dias([(200, 30, 20), (30, 30, 19)])}
+        r, b = nucleo.saude("ruim", self.AGORA), nucleo.saude("boa", self.AGORA)
+        self.assertAlmostEqual(r["queda"], 0.35, delta=0.01)
+        self.assertEqual((nucleo.texto_saude(r)[1], nucleo.texto_saude(b)[1]), ("ruim", "bom"))
+
+    def test_pouco_tempo_ainda_nao_compara(self):
+        nucleo._saude = {"m": self.dias([(29, 29, 16)])}
+        s = nucleo.saude("m", self.AGORA)
+        self.assertAlmostEqual(s["dura"], 16, delta=0.1)
+        self.assertIsNone(s["queda"])
+        self.assertIn("Comparação a partir de", nucleo.texto_saude(s)[0])
+        self.assertIsNone(nucleo.saude("outro", self.AGORA))
+
+    def test_resumo_sobrevive_ao_corte_do_historico_e_grava(self):
+        base = int(self.AGORA - 3 * 86400)
+        nucleo._hist = {"m": [[base + i * 600, 90 - i, 0] for i in range(25)]}
+        nucleo.resume_saude(self.AGORA)
+        inteiro = dict(nucleo._saude["m"])
+        nucleo._hist = {"m": nucleo._hist["m"][15:]}          # o histórico foi cortado: o resumo não encolhe
+        nucleo.resume_saude(self.AGORA)
+        self.assertEqual(nucleo._saude["m"], inteiro)
+        nucleo.salva()
+        self.assertEqual(lejson(nucleo.SAUDE)["m"], inteiro)
+        nucleo.migra("m", "n")
+        self.assertEqual(nucleo._saude, {"n": inteiro})
+        nucleo.esquece("n")
+        self.assertEqual(lejson(nucleo.SAUDE), {})
+
+    def test_relatorio_desenha(self):
+        nucleo._saude = {"m": self.dias([(200, 30, 20), (30, 30, 13)])}
+        for linhas in ([], [("Mouse", "", nucleo.saude("m", self.AGORA)), ("Novo", "", None)]):
+            self.assertEqual(painel.desenha_saude(linhas, 1.5, True, bateria.fonte_texto).width, 660)
+
+
+class TestaConexoes(unittest.TestCase):
+    def roda(self, passos):
+        """passos: [(segundo, {chave: dormindo?})] a cada segundo entre um passo e outro."""
+        c, eventos, t = nucleo.Conexoes(), [], 0
+        for ate, presentes in passos:
+            while t < ate:
+                estado = {k: dict(nome=k, nivel=50, dormindo=z) for k, z in presentes.items()}
+                eventos += [(e, k) for e, k, _ in c.le(estado, 1000 + t)]
+                t += 1
+        return eventos
+
+    def test_liga_e_desliga(self):
+        self.assertEqual(self.roda([(100, {"a": False}), (130, {}), (140, {"a": False})]), [("desligou", "a"), ("ligou", "a")])
+
+    def test_comeco_e_queda_curta_ficam_em_silencio(self):
+        self.assertEqual(self.roda([(20, {}), (100, {"a": False}), (110, {}), (150, {"a": False})]), [])
+
+    def test_quem_so_dormiu_nao_avisa(self):
+        self.assertEqual(self.roda([(100, {"m": False}), (110, {"m": True}), (150, {}), (200, {"m": False})]), [])
+
+    def test_volta_da_suspensao_fica_em_silencio(self):
+        c = nucleo.Conexoes()
+        v = {"a": dict(nome="a", nivel=50)}
+        for t in range(100):
+            c.le(v, t)
+        self.assertEqual([e for t in range(9000, 9060) for e in c.le({}, t)] + c.le(v, 9060), [])
+
+
+class ReceptorDeMentira:
+    """Responde a cada pergunta com o que a função devolver; antes disso há sempre uma mensagem velha na fila."""
+    def __init__(self, resposta):
+        self.resposta, self.fila, self.par, self.recurso = resposta, [bytes([0x08, 0x04] + [9] * 62)], None, None
+
+    def write(self, dados):
+        r = self.resposta(bytes(dados))
+        if r is not None:
+            (self.par or self).fila.append(bytes(r))
+        return len(dados)
+
+    def send_feature_report(self, dados):
+        self.recurso = self.resposta(bytes(dados))
+        if self.recurso is not None:
+            (self.par or self).fila.append(bytes(self.recurso))
+
+    def get_feature_report(self, _id, _tam):
+        return list(self.recurso or [])
+
+    def read(self, _tam, espera=0):
+        if self.fila:
+            return list(self.fila.pop(0))
+        time.sleep(espera / 1000)
+        return []
+
+
+def soma55(b):
+    b = bytearray(b).ljust(16, b"\0")
+    return bytes(b) + bytes([(0x55 - sum(b)) & 0xFF])
+
+
+class TestaMarcas(unittest.TestCase):
+    def test_compx(self):
+        def mouse(p):
+            self.assertEqual((len(p), sum(p) & 0xFF), (17, 0x55))
+            return soma55([8, 3, 0, 0, 0, 1, 1]) if p[1] == 3 else soma55([8, 4, 0, 0, 0, 2, 77, 1])
+        self.assertEqual(marcas.compx(ReceptorDeMentira(mouse)), (77, True))
+        self.assertIsNone(marcas.compx(ReceptorDeMentira(lambda p: soma55([8, 3, 0, 0, 0, 1, 0]))))   # desligado
+
+    def test_areson_com_a_captura_real(self):
+        resposta = ReceptorDeMentira(lambda p: None)
+
+        def mouse(p):
+            self.assertEqual(p.hex(), "08040000000000000000000000000000" + "49")
+            return bytes.fromhex("0904000000020800000000000000000000"[:32] + "3e")
+        pergunta = ReceptorDeMentira(mouse)
+        pergunta.par = resposta
+        self.assertEqual(marcas.areson(pergunta, resposta), (80, False))
+
+    def test_evision_e_bitmouse(self):
+        ev = ReceptorDeMentira(lambda p: bytes(p[:5]) + bytes([0, 0, 0, 97, 1, 0]))
+        self.assertEqual(marcas.evision(ev), (97, True))
+
+        def vxe(p):
+            self.assertEqual((len(p), p[1]), (64, sum(p[2:]) & 0xFF))
+            return bytes([8, 0x72, 0, 0, 0, p[6], 1, 64 if p[6] == 7 else 1])
+        self.assertEqual(marcas.bitmouse(ReceptorDeMentira(vxe)), (64, True))
+
+    def test_keychron(self):
+        um_k = [0x51, 6, 1, 0, 0x34, 0x34, 0x33, 0xD0, 0, 0, 0, 58, 1]
+        self.assertEqual(marcas.keychron_1k(ReceptorDeMentira(lambda p: um_k)), (58, True))
+        self.assertEqual(marcas.keychron_4k(ReceptorDeMentira(lambda p: [0x41, 0, 0, 1, 0, 0, 42] + [0] * 57)), (42, False))
+
+        def ultra(vaga):
+            def r(p):
+                if p[0] == 0xB5:
+                    return bytes([0xB6, 3, 0] + vaga).ljust(64, b"\0")
+                return bytes([0xB4, 6]).ljust(20, b"\0") + bytes([0x80 | 71]) + bytes(43)
+            return ReceptorDeMentira(r)
+        self.assertEqual(marcas.keychron_ultra(ultra([0x34, 0x34, 0x64, 0xD0, 1])), (71, True))
+        self.assertIsNone(marcas.keychron_ultra(ultra([0x34, 0x34, 0x64, 0xD0, 0])))           # nenhum mouse ligado
+
+    def test_sem_resposta_nao_trava(self):
+        mudo = ReceptorDeMentira(lambda p: None)
+        for f in (marcas.compx, marcas.evision, marcas.bitmouse, marcas.holtek, marcas.keychron_4k):
+            self.assertIsNone(f(mudo))
+
+    def test_rodada_so_abre_o_canal_certo_e_prefere_o_cabo(self):
+        def hid_(pid, pagina, uso):
+            return dict(vendor_id=0x3554, product_id=pid, usage_page=pagina, usage=uso, path=(pid, pagina))
+        aparelhos = [hid_(0xF58A, 1, 6), hid_(0xF58A, 0xFF02, 2), hid_(0xF58C, 1, 6), hid_(0xF58C, 0xFF02, 2),
+                     hid_(0x9999, 0xFF02, 2)]
+        abertos, fechados = [], []
+
+        def abre(caminho):
+            abertos.append(caminho)
+            return ReceptorDeMentira(lambda p: soma55([8, p[1], 0, 0, 0, 2, 60 if caminho[0] == 0xF58C else 40, 1]))
+        leituras, presentes = marcas.rodada(aparelhos, abre, lambda *h: fechados.extend(h))
+        self.assertEqual(leituras, {"usb-vxe-r1": ("VXE Dragonfly R1", 60, True, "cabo USB")})
+        self.assertEqual((abertos, len(fechados)), ([(0xF58A, 0xFF02), (0xF58C, 0xFF02)], 2))   # nunca o teclado
+
+    def test_nenhum_canal_de_teclado_ou_mouse(self):
+        for canais in marcas.CANAIS.values():
+            for pagina, _ in canais:
+                self.assertNotIn(pagina, (0x01, 0x07, 0x0C))
 
 
 class TestaAtalho(unittest.TestCase):

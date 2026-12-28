@@ -131,6 +131,10 @@ class Ajustes:
         self.hora_noite = tk.IntVar(value=cfg["hora_noite"])
         self.campo(g, "Hora do aviso da noite",
                    ttk.Spinbox(g, from_=0, to=23, increment=1, textvariable=self.hora_noite, width=7))
+        self.conexao = tk.BooleanVar(value=cfg["aviso_conexao"])
+        self.item(g, ttk.Checkbutton(g, text="Avisar quando um periférico ligar ou desligar", variable=self.conexao))
+        self.saude = tk.BooleanVar(value=cfg["aviso_saude"])
+        self.item(g, ttk.Checkbutton(g, text="Avisar quando uma bateria estiver gastando", variable=self.saude))
         self.procurar = tk.BooleanVar(value=cfg["procurar_versao"])
         self.item(g, ttk.Checkbutton(g, text="Avisar quando sair versão nova no GitHub", variable=self.procurar))
 
@@ -237,6 +241,8 @@ class Ajustes:
             som_critico=self.som.get(),
             aviso_noite=self.aviso_noite.get(),
             hora_noite=numero(self.hora_noite, 0, 23, 22),
+            aviso_conexao=self.conexao.get(),
+            aviso_saude=self.saude.get(),
             procurar_versao=self.procurar.get(),
             ocultos=[k for k in self.chaves if not self.visivel[k].get()],
             ordem=list(self.chaves),

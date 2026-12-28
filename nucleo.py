@@ -8,12 +8,13 @@ import time
 import traceback
 
 APP = "Bateria dos Periféricos"
-VERSAO = "1.4.0"
+VERSAO = "1.5.0"
 ORDEM_TIPO = {"headset": 0, "mouse": 1, "teclado": 2, "controle": 3, "bluetooth": 4}
 REPO = "seguundo/bateria-perifericos"          # onde procurar versão nova (troque se fizer um fork)
 PASTA_DADOS = os.path.join(os.environ.get("APPDATA", "."), "BateriaPerifericos")
 CONFIG = os.path.join(PASTA_DADOS, "config.json")
 HISTORICO = os.path.join(PASTA_DADOS, "historico.json")
+SAUDE = os.path.join(PASTA_DADOS, "saude.json")
 
 PADRAO = {
     "monitores": "todos",        # "todos" ou "principal"
@@ -28,6 +29,9 @@ PADRAO = {
     "hora_noite": 22,            # a partir de que hora esse aviso aparece
     "som_critico": True,         # som quando a bateria está acabando (ajuda em tela cheia)
     "noite_avisada": {},         # chave -> dia em que o aviso da noite já saiu
+    "aviso_conexao": True,       # avisa quando um periférico liga ou desliga
+    "aviso_saude": True,         # avisa quando a carga passou a durar bem menos
+    "saude_avisada": {},         # chave -> dia do último aviso de saúde
     "procurar_versao": True,
     "ocultos": [],               # chaves dos periféricos escondidos
     "ordem": [],                 # chaves na ordem escolhida
@@ -43,6 +47,8 @@ _cfg = None
 _cfg_sujo = False
 _hist = None
 _hist_sujo = False
+_saude = None
+_saude_suja = False
 
 
 # ---------- configuração ----------
@@ -124,16 +130,19 @@ def muda_config(**valores):
 
 def salva():
     """Grava no disco o que mudou (config e histórico). Se a gravação falhar, tenta de novo na próxima."""
-    global _cfg_sujo, _hist_sujo
+    global _cfg_sujo, _hist_sujo, _saude_suja
     with _trava_disco:
         with trava:
             cfg = copy.deepcopy(_cfg) if _cfg_sujo and _cfg is not None else None
             hist = copy.deepcopy(_hist) if _hist_sujo and _hist is not None else None
-            _cfg_sujo = _hist_sujo = False
+            saude_ = copy.deepcopy(_saude) if _saude_suja and _saude is not None else None
+            _cfg_sujo = _hist_sujo = _saude_suja = False
         falhou_cfg = cfg is not None and not _grava_json(CONFIG, cfg)
         falhou_hist = hist is not None and not _grava_json(HISTORICO, hist)
-        if falhou_cfg or falhou_hist:
+        falhou_saude = saude_ is not None and not _grava_json(SAUDE, saude_)
+        if falhou_cfg or falhou_hist or falhou_saude:
             with trava:
+                _saude_suja = _saude_suja or falhou_saude
                 _cfg_sujo = _cfg_sujo or falhou_cfg
                 _hist_sujo = _hist_sujo or falhou_hist
 
@@ -159,7 +168,7 @@ def atualiza(chave, nome, tipo, nivel, carregando=False, origem="", aproximado=F
 
 def esquece(chave):
     """Tira um periférico da lista dos Ajustes (e do histórico). Se ele voltar a ligar, aparece de novo."""
-    global _cfg_sujo, _hist_sujo
+    global _cfg_sujo, _hist_sujo, _saude_suja
     global _hist
     with trava:
         if _hist is None:                       # ainda não leu o histórico: lê agora para apagar de verdade
@@ -171,13 +180,15 @@ def esquece(chave):
                 cfg[lista] = [k for k in cfg[lista] if k != chave]
         if _hist and _hist.pop(chave, None) is not None:
             _hist_sujo = True
+        if _dados_saude().pop(chave, None) is not None:
+            _saude_suja = True
         _cfg_sujo = True
     salva()
 
 
 def migra(antiga, nova, conserta=None):
     """O mesmo aparelho passou a ser lido por outro leitor: leva junto histórico, ordem e "escondido"."""
-    global _cfg_sujo, _hist, _hist_sujo
+    global _cfg_sujo, _hist, _hist_sujo, _saude_suja
     with trava:
         cfg = _carrega()
         if _hist is None:
@@ -195,6 +206,10 @@ def migra(antiga, nova, conserta=None):
         if conserta:
             velhos = conserta(velhos)
         _hist[nova] = sorted(velhos + _hist.get(nova, []), key=lambda p: p[0])
+        dias = _dados_saude().pop(antiga, None)
+        if dias:
+            _saude[nova] = {**dias, **_saude.get(nova, {})}
+            _saude_suja = True
         estado.pop(antiga, None)
         _cfg_sujo = _hist_sujo = True
     salva()
@@ -382,6 +397,22 @@ def ritmo(pontos, carregando):
     ou (None, horas) se ainda há pouco dado.
     """
     sinal = 1 if carregando else -1
+    variacao, horas = 0.0, 0.0          # variacao = quanto a % andou no total (em pontos percentuais)
+    for t in _trechos(pontos, carregando):
+        medida = _tendencia(t)
+        if not medida or medida[0] * sinal <= 0:
+            continue
+        variacao += medida[0] * sinal * medida[1]
+        horas += medida[1]
+    minimo_h = 0.25 if carregando else 1
+    if horas >= minimo_h and variacao >= 3:
+        return variacao / horas, horas
+    return None, horas
+
+
+def _trechos(pontos, carregando):
+    """Pedaços contínuos do histórico, só carregando ou só na bateria."""
+    sinal = 1 if carregando else -1
     trechos, atual = [], []
     # queda de 20+ pontos de uma vez é leitura errada, a não ser em aparelho que só informa poucos degraus
     degraus = len({p[1] for p in pontos}) <= 8
@@ -393,33 +424,28 @@ def ritmo(pontos, carregando):
         if atual:
             dt = p[0] - atual[-1][0]
             salto = (p[1] - atual[-1][1]) * -sinal        # andou no sentido contrário
-            if dt > LACUNA or salto >= 8 or (salto <= -20 and not degraus):                 # PC desligado ou outra carga
+            if dt > LACUNA or salto >= 8 or (salto <= -20 and not degraus):      # PC desligado ou outra carga
                 trechos.append(atual)
                 atual = []
         atual.append(p)
     atual and trechos.append(atual)
 
-    variacao, horas = 0.0, 0.0          # variacao = quanto a % andou no total (em pontos percentuais)
-    for t in trechos:
-        dur = (t[-1][0] - t[0][0]) / 3600
-        if len(t) < 3 or dur < 1 / 6:
-            continue
-        # tendência (mínimos quadrados): as oscilações de ±2–4% que alguns aparelhos têm se anulam
-        xs = [(p[0] - t[0][0]) / 3600 for p in t]
-        ys = [p[1] for p in t]
-        mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
-        den = sum((x - mx) ** 2 for x in xs)
-        if not den:
-            continue
-        inclinacao = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den * sinal
-        if inclinacao <= 0:
-            continue
-        variacao += inclinacao * dur
-        horas += dur
-    minimo_h = 0.25 if carregando else 1
-    if horas >= minimo_h and variacao >= 3:
-        return variacao / horas, horas
-    return None, horas
+    return trechos
+
+
+def _tendencia(t):
+    """(% por hora, horas) de um trecho pela tendência (mínimos quadrados): as oscilações de ±2–4% que
+    alguns aparelhos têm se anulam. None se o trecho é curto demais."""
+    dur = (t[-1][0] - t[0][0]) / 3600
+    if len(t) < 3 or dur < 1 / 6:
+        return None
+    xs = [(p[0] - t[0][0]) / 3600 for p in t]
+    ys = [p[1] for p in t]
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    den = sum((x - mx) ** 2 for x in xs)
+    if not den:
+        return None
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den, dur
 
 
 def previsao(chave):
@@ -503,6 +529,157 @@ def ultima_recarga(pontos):
     if fim is None and pontos and pontos[-1][2]:
         fim = (pontos[-1][0], pontos[-1][1])
     return fim
+
+
+# ---------- saúde da bateria ----------
+# O histórico detalhado só guarda 30 dias. Aqui fica um resumo por dia (horas de uso e pontos gastos),
+# leve o bastante para guardar anos: é o que permite comparar a duração de hoje com a de meses atrás.
+ANOS_SAUDE = 3
+JANELA_SAUDE = 30          # dias de uso em cada ponta da comparação
+ESPERA_SAUDE = 90          # dias desde o primeiro registro para poder comparar
+QUEDA_SAUDE = 0.25         # durando 25% menos = avisa (menos que isso pode ser só o jeito de usar)
+
+
+def _dados_saude():
+    global _saude
+    if _saude is None:
+        _saude = {k: {d: g for d, g in v.items() if isinstance(g, list) and len(g) == 2}
+                  for k, v in _le_json(SAUDE, {}).items() if isinstance(v, dict)}
+    return _saude
+
+
+def _dia(hora):
+    return time.strftime("%Y-%m-%d", time.localtime(hora))
+
+
+def _mais_dias(dia, n):
+    t = time.strptime(dia, "%Y-%m-%d")
+    return time.strftime("%Y-%m-%d", time.localtime(time.mktime((t[0], t[1], t[2] + n, 12, 0, 0, 0, 0, -1))))
+
+
+def gasto_por_dia(pontos):
+    """{dia: [horas na bateria, pontos percentuais gastos]}."""
+    dias = {}
+    for t in _trechos(pontos, False):
+        por_dia = {}
+        for p in t:
+            por_dia.setdefault(_dia(p[0]), []).append(p)
+        for dia, pedaco in por_dia.items():
+            medida = _tendencia(pedaco)
+            if medida:
+                total = dias.setdefault(dia, [0.0, 0.0])
+                total[0] += medida[1]
+                total[1] -= medida[0] * medida[1]
+    return {d: [round(h, 2), round(max(0, g), 2)] for d, (h, g) in dias.items()}
+
+
+def resume_saude(agora=None):
+    """Guarda o resumo dos dias já terminados. Roda ao abrir e de hora em hora."""
+    global _hist, _saude_suja
+    hoje = _dia(agora or time.time())
+    limite = _mais_dias(hoje, -365 * ANOS_SAUDE)
+    with trava:
+        if _hist is None:
+            _hist = _le_historico()
+        hist = {k: list(v) for k, v in _hist.items()}
+        guardado = _dados_saude()
+    novos = {k: gasto_por_dia(v) for k, v in hist.items()}
+    with trava:
+        for chave, dias in novos.items():
+            if chave not in _hist:                       # esquecido enquanto calculava
+                continue
+            alvo = guardado.setdefault(chave, {})
+            for dia, g in dias.items():
+                # o dia mais antigo do histórico vai sendo cortado aos poucos: fica o registro mais completo
+                if dia < hoje and g[0] > alvo.get(dia, [0])[0]:
+                    alvo[dia] = g
+                    _saude_suja = True
+            for dia in [d for d in alvo if d < limite]:
+                del alvo[dia]
+                _saude_suja = True
+
+
+def _dura(dias, de, ate, minimo=40):
+    """Horas que uma carga cheia dura, pelo uso entre duas datas (sem a última). None = pouco dado."""
+    usados = [g for d, g in dias.items() if de <= d < ate]
+    horas, gasto = sum(g[0] for g in usados), sum(g[1] for g in usados)
+    return 100 * horas / gasto if gasto >= minimo and horas >= 5 else None
+
+
+def saude(chave, agora=None):
+    """dict(dura, antes, quando, queda, compara_em, meses) ou None se não há registro nenhum.
+
+    dura = horas de uso com a carga cheia hoje; antes = nos primeiros 30 dias registrados;
+    queda = 0.3 quando dura 30% menos; meses = [("2026-12", horas)], até 6."""
+    with trava:
+        dias = dict(_dados_saude().get(chave, {}))
+    if not dias:
+        return None
+    hoje = _dia(agora or time.time())
+    inicio = min(dias)
+    dura = _dura(dias, _mais_dias(hoje, -JANELA_SAUDE), hoje) or _dura(dias, _mais_dias(hoje, -2 * JANELA_SAUDE), hoje)
+    compara_em = _mais_dias(inicio, ESPERA_SAUDE)
+    antes = _dura(dias, inicio, _mais_dias(inicio, JANELA_SAUDE), 80) if hoje >= compara_em else None
+    meses = [(m, _dura(dias, m, m + "-99")) for m in sorted({d[:7] for d in dias})]
+    return dict(dura=dura, antes=antes, quando=inicio, compara_em=compara_em,
+                queda=1 - dura / antes if dura and antes else None, meses=[m for m in meses if m[1]][-6:])
+
+
+MESES = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
+         "novembro", "dezembro")
+
+
+def texto_saude(s):
+    """(frase, "bom" | "ruim" | "neutro") para o relatório."""
+    if not s or not s["dura"]:
+        return "Ainda juntando dados de uso", "neutro"
+    if s["queda"] is None:
+        d = s["compara_em"]
+        return f"Comparação a partir de {d[8:10]}/{d[5:7]}/{d[:4]}", "neutro"
+    mes = f"{MESES[int(s['quando'][5:7]) - 1]} de {s['quando'][:4]}"
+    if s["queda"] >= QUEDA_SAUDE:
+        return f"Dura {round(s['queda'] * 100)}% menos que em {mes}: bateria gastando", "ruim"
+    if s["queda"] >= 0.1:
+        return f"Dura {round(s['queda'] * 100)}% menos que em {mes}", "neutro"
+    return f"Boa: dura o mesmo que em {mes}" if s["queda"] > -0.1 else f"Boa: dura mais que em {mes}", "bom"
+
+
+# ---------- ligou / desligou ----------
+class Conexoes:
+    """Descobre quem ligou e quem desligou, sem alarme falso: ignora o começo do programa, a volta do PC
+    da suspensão, quedas de poucos segundos e aparelhos que só dormiram."""
+    COMECO = 90        # segundos de silêncio ao abrir ou quando o PC acorda
+    SUMIU = 20         # segundos fora para valer como desligado
+
+    def __init__(self):
+        self.ligados, self.sumiu, self.quietos = {}, {}, set()
+        self.inicio = self.ultimo = None
+
+    def le(self, estado_, agora):
+        """Devolve [("ligou" | "desligou", chave, leitura)]."""
+        if self.ultimo is None or not 0 <= agora - self.ultimo <= 30:
+            self.inicio = agora
+        self.ultimo = agora
+        silencio = agora - self.inicio < self.COMECO
+        eventos = []
+        for chave, v in estado_.items():
+            if chave not in self.ligados:
+                if not silencio and chave not in self.quietos:
+                    eventos.append(("ligou", chave, v))
+                self.quietos.discard(chave)
+            self.ligados[chave] = v
+            self.sumiu.pop(chave, None)
+        nomes = {v["nome"] for v in estado_.values()}
+        for chave in [k for k in self.ligados if k not in estado_]:
+            if agora - self.sumiu.setdefault(chave, agora) < self.SUMIU:
+                continue
+            v = self.ligados.pop(chave)
+            del self.sumiu[chave]
+            if v.get("dormindo"):
+                self.quietos.add(chave)          # só dormiu: quando acordar também não avisa
+            elif not silencio and v["nome"] not in nomes:       # mesmo nome = só trocou de leitor
+                eventos.append(("desligou", chave, v))
+        return eventos
 
 
 # ---------- aviso "carregue antes de parar" ----------

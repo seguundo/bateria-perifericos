@@ -1,5 +1,12 @@
 # Notas de atualização
 
+## 1.5.0 (28/12/2026): saúde das baterias, avisos de conexão e mais marcas
+
+- **Saúde das baterias** (botão direito nos ícones): quantas horas dura a carga cheia de cada periférico, mês a mês. Depois de 90 dias de registro, compara com o começo e avisa se uma bateria passou a durar 25% menos (no máximo um aviso por mês; dá para desligar). O programa agora guarda um resumo diário por 3 anos, já aproveitando os últimos 30 dias.
+- **Ligou / desligou:** aviso quando um periférico liga (com a %) ou desliga. Não avisa ao abrir o programa, quando o PC volta da suspensão nem quando o aparelho só dormiu. Dá para desligar nos Ajustes.
+- **Mais marcas, direto no receptor:** mouses Redragon (M913, M915, M916 Pro, M808, G49, K1NG M999), VXE/ATK (linha Dragonfly R1, R1 SE+, R1 NK, Mad R no cabo, receptor ATK 8K Nano), Attack Shark R11 Ultra e Keychron (linha M nos receptores 1K, 4K, Link-KM e Ultra-Link 8K). **Ainda não testadas por nós com aparelho real:** se não funcionar com o seu, abra uma *issue*. Teclados Keychron só informam a bateria por Bluetooth, que já funcionava.
+- **Testes:** 56 (16 novos).
+
 ## 1.4.0 (28/12/2026): headset lido direto, sem o iCUE, e visual novo
 
 ### Correções

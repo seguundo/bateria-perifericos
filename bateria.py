@@ -3,6 +3,7 @@
 Arquivos:
 - bateria.py  (este) faixa na barra, dica ao passar o mouse, menu, avisos e aviso de versão nova
 - leitores.py um leitor por marca (Attack Shark, Corsair, Bluetooth, Logitech, Razer, HeadsetControl)
+- marcas.py   mouses Redragon, VXE/ATK e Keychron
 - nucleo.py   estado compartilhado, configuração, histórico e previsão de duração
 - ajustes.py  janela de ajustes
 
@@ -748,6 +749,9 @@ def junto_da_barra(topo, base, altura, monitor, folga):
     return y if y >= monitor.top else base + folga
 
 
+SAUDE = "*saude*"           # "chave" do relatório de saúde, que usa a mesma janela do painel
+
+
 # ---------- Painel com o gráfico de 7 dias (clique no ícone) ----------
 class Painel:
     def __init__(self, app):
@@ -769,8 +773,7 @@ class Painel:
                   chave, centro_x)
 
     def abre(self, barra, m, esc, chave, centro_x):
-        v = nucleo.instantaneo().get(chave)
-        if not v:
+        if chave != SAUDE and chave not in nucleo.instantaneo():
             return
         self.app.dica.esconde()
         self.chave, self.onde, self.desenhado = chave, (barra, m, esc, centro_x), None
@@ -781,10 +784,12 @@ class Painel:
 
     def atualiza(self):
         """Redesenha se algo mudou (o painel aberto acompanha a % e a carga na hora)."""
+        if self.chave == SAUDE:
+            return self.mostra_saude()
         v = nucleo.instantaneo().get(self.chave)
         if not v:
             return self.esconde()                  # o aparelho desligou
-        barra, m, esc, centro_x = self.onde
+        esc = self.onde[2]
         previsao = nucleo.previsao(self.chave)
         estado = (v["nivel"], v["carregando"], v.get("dormindo"), previsao, tema_claro(), int(time.time() / 60))
         if estado == self.desenhado:
@@ -793,6 +798,23 @@ class Painel:
         img = painel.desenha(v, nucleo.historico(self.chave), previsao, esc, tema_claro(), fonte_texto,
                              glifo=GLIFO.get(v["tipo"], G_BLUETOOTH), sem_nivel=nucleo.carga_sem_nivel(self.chave),
                              alerta=nucleo.config()["alerta"])
+        self.poe(img)
+
+    def mostra_saude(self):
+        estado = (tema_claro(), int(time.time() / 60))
+        if estado == self.desenhado:
+            return
+        self.desenhado = estado
+        cfg = nucleo.config()
+        ordem = cfg["ordem"]
+        chaves = sorted((k for k in cfg["conhecidos"] if k not in cfg["ocultos"]),
+                        key=lambda k: ordem.index(k) if k in ordem else len(ordem))
+        linhas = [(cfg["conhecidos"][k]["nome"], GLIFO.get(cfg["conhecidos"][k]["tipo"], G_BLUETOOTH), nucleo.saude(k))
+                  for k in chaves[:8]]
+        self.poe(painel.desenha_saude(linhas, self.onde[2], tema_claro(), fonte_texto))
+
+    def poe(self, img):
+        barra, m, esc, centro_x = self.onde
         w, h = img.size
         x = min(max(centro_x - w // 2, m.left + 8), m.right - w - 8)
         pinta(self.hwnd, img, x, junto_da_barra(barra[1], barra[3], h, m, round(10 * esc)))
@@ -966,6 +988,8 @@ class App:
         self.dica = Dica()
         self.painel = Painel(self)
         self.nova_versao = None
+        self.conexoes = nucleo.Conexoes()
+        self.ultima_saude = 0
         self.piscando = {}           # chave -> até quando o ícone pisca
         self.pisca = False
         self.avisados_fraca, self.avisados_cheio, self.avisados_critica = set(), set(), set()
@@ -1023,6 +1047,10 @@ class App:
             self.painel.atualiza()
         self.confere_avisos(cfg)
         self.confere_noite(cfg)
+        self.confere_conexoes(cfg)
+        if time.time() - self.ultima_saude > 3600:
+            self.ultima_saude = time.time()
+            self.confere_saude(cfg)
         if time.time() - self.ultimo_limpeza > 300:   # esquece as janelas "intocáveis" de vez em quando
             self.ultimo_limpeza = time.time()
             for f in self.faixas.values():
@@ -1077,6 +1105,30 @@ class App:
                 nucleo.muda_config(noite_avisada=avisadas)
                 avisa("Carregue antes de parar", texto)
 
+    def confere_conexoes(self, cfg):
+        for evento, chave, v in self.conexoes.le(nucleo.instantaneo(), time.time()):
+            if not cfg["aviso_conexao"] or chave in cfg["ocultos"]:
+                continue
+            if evento == "desligou":
+                avisa("Periférico desligado", f"{v['nome']} desligou com {v['nivel']}%.")
+            elif v["carregando"] or v["nivel"] > cfg["alerta"] or not cfg["aviso_fraca"]:   # fraca já tem aviso próprio
+                avisa("Periférico ligado", f"{v['nome']} está com {v['nivel']}%.")
+
+    def confere_saude(self, cfg):
+        """Resume o uso dos dias anteriores e avisa (uma vez por mês) se uma bateria está gastando."""
+        nucleo.resume_saude()
+        hoje = time.strftime("%Y-%m-%d")
+        avisadas = cfg["saude_avisada"]
+        for chave, quem in cfg["conhecidos"].items():
+            s = nucleo.saude(chave)
+            if (not cfg["aviso_saude"] or chave in cfg["ocultos"] or not s or (s["queda"] or 0) < nucleo.QUEDA_SAUDE
+                    or hoje < nucleo._mais_dias(avisadas.get(chave, "2000-01-01"), 30)):
+                continue
+            avisadas[chave] = hoje
+            nucleo.muda_config(saude_avisada=avisadas)
+            avisa("Bateria gastando", f"{quem['nome']}: a carga cheia dura {nucleo._duracao(s['dura'])} de uso; "
+                                      f"antes durava {nucleo._duracao(s['antes'])}.")
+
     def rapido(self):
         p = wt.POINT()
         user32.GetCursorPos(ctypes.byref(p))
@@ -1115,6 +1167,7 @@ class App:
         user32.AppendMenuW(m, MF_SEPARATOR, 0, None)
         if self.nova_versao:
             user32.AppendMenuW(m, MF_STRING, 5, f"Versão nova {self.nova_versao[0]}: abrir no GitHub")
+        user32.AppendMenuW(m, MF_STRING, 6, "Saúde das baterias")
         user32.AppendMenuW(m, MF_STRING, 4, "Ajustes…")
         user32.AppendMenuW(m, MF_STRING | (MF_CHECKED if inicia_com_windows() else 0), 1, "Iniciar com o Windows")
         user32.AppendMenuW(m, MF_STRING, 2, "Voltar para a posição padrão")
@@ -1143,14 +1196,14 @@ class App:
             ajustes.abre()
         elif cmd == 5 and self.nova_versao:
             os.startfile(self.nova_versao[1])
-        elif 100 <= cmd < 100 + len(lista):
+        elif cmd == 6 or 100 <= cmd < 100 + len(lista):
             b = barras()
             if b:
                 tb, r = b[0][1], b[0][2]
                 onde = faixa.barra_rect if getattr(faixa, "barra_rect", None) else (r.left, r.top, r.right, r.bottom)
                 janela = faixa.hwnd if faixa.id else tb
                 self.painel.abre(onde, monitor_de(janela), user32.GetDpiForWindow(janela) / 96,
-                                 lista[cmd - 100]["chave"], p.x)
+                                 SAUDE if cmd == 6 else lista[cmd - 100]["chave"], p.x)
 
     def mensagem(self, hwnd, msg, wp, lp):
         if msg == WM_TIMER and wp == 3:            # próximo aviso da fila
