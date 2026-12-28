@@ -98,7 +98,7 @@ def le_attack_shark():
 # =====================================================================================
 # Corsair Void sem fio (Void, Void Pro, Void Elite): direto no receptor, sem precisar do iCUE.
 # Pergunta C9 64 (só leitura) e o receptor responde 64 ?? NN CC SS: NN = % (bit 7 = microfone
-# erguido), CC = 177 conectado, SS = 1 normal, 2 baixa, 3 crítica, 4 completa, 5 carregando.
+# erguido), CC = conexão (veja abaixo), SS = 1 normal, 2 baixa, 3 crítica, 4 completa, 5 carregando.
 # Fontes: hid-corsair-void.c do núcleo do Linux e HeadsetControl. A resposta também chega
 # sozinha quando o headset liga, desliga ou entra na tomada.
 # =====================================================================================
@@ -106,17 +106,39 @@ VOID = {0x0A0C: "Void Wireless", 0x0A2B: "Void Wireless", 0x1B23: "Void Wireless
         0x1B27: "Void Wireless", 0x0A14: "Void Pro Wireless", 0x0A16: "Void Pro Wireless",
         0x0A1A: "Void Pro Wireless", 0x0A51: "Void Elite Wireless", 0x0A55: "Void Elite Wireless",
         0x0A75: "Void Elite Wireless"}
+# Conexão: 177 normal; 49 perdeu o sinal, 51 procurando, 52 desligado. O receptor também manda 161 de vez em
+# quando, com o headset ligado e a % certa (visto no 0A55 em 28/12/2026): bit 7 ligado = conectado.
+VOID_DESLIGADO = (49, 51, 52)
 VOID_CADA = 30                            # segundos entre as perguntas
+VOID_CONFIRMA = 3                         # idem, enquanto confirma se o headset desligou mesmo
 _void_direto = {}                         # chave -> True enquanto o receptor responde (aí o iCUE é ignorado)
 
 
 def interpreta_void(r):
-    """(% crua, status) de uma resposta do receptor; (None, 0) = headset desligado; None = outra mensagem."""
+    """(% crua, status) de uma resposta do receptor; (None, 0) = headset desligado; None = não diz nada."""
     if not r or len(r) < 5 or r[0] != 0x64:
         return None
-    if r[3] != 177 or r[4] not in (1, 2, 3, 4, 5):
+    if r[3] in VOID_DESLIGADO or r[4] == 0:
         return None, 0
+    if not r[3] & 0x80 or r[4] > 5:
+        return None                       # código desconhecido: não é prova de que desligou
     return min(100, r[2] & 0x7F), r[4]
+
+
+class Queda:
+    """Só confirma que o aparelho desligou depois de SEGUNDOS seguidos dizendo isso."""
+    SEGUNDOS = 15
+
+    def __init__(self):
+        self.desde = None
+
+    def le(self, desligado, agora):
+        if not desligado:
+            self.desde = None
+            return False
+        if self.desde is None:
+            self.desde = agora
+        return agora - self.desde >= self.SEGUNDOS
 
 
 def e_void(modelo):
@@ -133,7 +155,7 @@ def le_corsair_void():
                     chave, nome = f"void{d['product_id']:04x}", "Corsair " + VOID[d["product_id"]]
                     h = _abre(d["path"])
                     break
-            filtro, pergunta, sem_resposta = nucleo.FiltroVoid(), 0, 0
+            filtro, queda, pergunta, sem_resposta = nucleo.FiltroVoid(), Queda(), 0, 0
             while h and not nucleo.parar.is_set():
                 if time.time() >= pergunta:
                     if sem_resposta >= 3 or h.write(bytes([0xC9, 0x64])) < 0:
@@ -144,9 +166,12 @@ def le_corsair_void():
                     continue
                 sem_resposta, _void_direto[chave] = 0, True
                 cru, status = leitura
-                if cru is None:
+                if queda.le(cru is None, time.time()):
                     some(chave)
                     filtro = nucleo.FiltroVoid()
+                elif cru is None:                             # pode ser só uma falha do sinal: pergunta de novo logo
+                    pergunta = min(pergunta, time.time() + VOID_CONFIRMA)
+                if cru is None:
                     continue
                 nivel, carregando, aproximado = filtro.le(cru, status)
                 atualiza(chave, nome, "headset", nivel, carregando, "receptor Corsair", aproximado)

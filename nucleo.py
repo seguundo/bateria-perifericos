@@ -8,7 +8,7 @@ import time
 import traceback
 
 APP = "Bateria dos Periféricos"
-VERSAO = "1.5.0"
+VERSAO = "1.5.1"
 ORDEM_TIPO = {"headset": 0, "mouse": 1, "teclado": 2, "controle": 3, "bluetooth": 4}
 REPO = "seguundo/bateria-perifericos"          # onde procurar versão nova (troque se fizer um fork)
 PASTA_DADOS = os.path.join(os.environ.get("APPDATA", "."), "BateriaPerifericos")
@@ -664,7 +664,8 @@ class Conexoes:
         eventos = []
         for chave, v in estado_.items():
             if chave not in self.ligados:
-                if not silencio and chave not in self.quietos:
+                trocou = any(k not in estado_ and l["nome"] == v["nome"] for k, l in self.ligados.items())
+                if not silencio and chave not in self.quietos and not trocou:   # trocou = só mudou de leitor
                     eventos.append(("ligou", chave, v))
                 self.quietos.discard(chave)
             self.ligados[chave] = v

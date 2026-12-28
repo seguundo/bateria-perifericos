@@ -1,5 +1,10 @@
 # Notas de atualização
 
+## 1.5.1 (28/12/2026): headset não some mais sozinho
+
+- **Headset Corsair Void:** sumia da barra e voltava, com avisos de "desligado" e "ligado", mesmo sem desligar. O receptor às vezes responde com outro código de conexão, e o programa entendia como desligado. Agora esse código é reconhecido, e o headset só sai da barra depois de 15 segundos seguidos desligado.
+- **Aviso de ligado:** não aparece mais quando o aparelho só passou a ser lido por outro caminho (do receptor para o iCUE, por exemplo).
+
 ## 1.5.0 (28/12/2026): saúde das baterias, avisos de conexão e mais marcas
 
 - **Saúde das baterias** (botão direito nos ícones): quantas horas dura a carga cheia de cada periférico, mês a mês. Depois de 90 dias de registro, compara com o começo e avisa se uma bateria passou a durar 25% menos (no máximo um aviso por mês; dá para desligar). O programa agora guarda um resumo diário por 3 anos, já aproveitando os últimos 30 dias.

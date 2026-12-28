@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 DADOS = tempfile.mkdtemp(prefix="bateria_teste_")
 os.environ["APPDATA"] = DADOS                      # antes de importar o programa
@@ -278,8 +279,50 @@ class TestaVersao140(unittest.TestCase):
         self.assertEqual(leitores.interpreta_void([100, 0, 48, 177, 1]), (48, 1))         # resposta real
         self.assertEqual(leitores.interpreta_void([100, 0, 0x80 | 48, 177, 5]), (48, 5))  # microfone erguido
         self.assertEqual(leitores.interpreta_void([100, 0, 0, 51, 0]), (None, 0))         # headset desligado
+        self.assertEqual(leitores.interpreta_void([100, 0, 46, 161, 1]), (46, 1))         # 161 = ligado (resposta real)
+        self.assertEqual(leitores.interpreta_void([100, 0, 46, 49, 1]), (None, 0))        # perdeu o sinal
+        self.assertIsNone(leitores.interpreta_void([100, 0, 46, 7, 1]))                   # código desconhecido
         self.assertIsNone(leitores.interpreta_void([0x66, 1, 2, 3, 4]))
         self.assertIsNone(leitores.interpreta_void([]))
+
+    def roda_void(self, conexao, ate):
+        """Roda o leitor de verdade com relógio e receptor de mentira; devolve os segundos em que o headset sumiu."""
+        relogio, sumiu = [1000.0], []
+
+        class Receptor:
+            fila = 0
+
+            def write(self, dados):
+                self.fila += 1
+                return len(dados)
+
+            def read(self, _tam, _espera):
+                relogio[0] += 1
+                if relogio[0] >= 1000 + ate:
+                    nucleo.parar.set()
+                if not self.fila:
+                    return []
+                self.fila -= 1
+                return [100, 0, 46, conexao(relogio[0] - 1000), 1]
+
+        tempo = mock.Mock(wraps=time, time=lambda: relogio[0])
+        lista = [dict(product_id=0x0A55, usage_page=0xFFC5, usage=1, path=b"x")]
+        try:
+            with mock.patch.multiple(leitores, time=tempo, _lista=lambda *a: lista, _abre=lambda c: Receptor(),
+                                     _fecha=lambda *h: None, atualiza=lambda *a: None,
+                                     some=lambda c: sumiu.append(relogio[0] - 1000)):
+                leitores.le_corsair_void()
+        finally:
+            nucleo.parar.clear()
+        return sumiu[:-1]                 # o último é o do programa fechando
+
+    def test_corsair_void_falha_de_sinal_nao_some(self):
+        self.assertEqual(self.roda_void(lambda t: 161 if 30 < t < 70 else 177, 200), [])
+        self.assertEqual(self.roda_void(lambda t: 49 if 30 < t < 40 else 177, 200), [])
+
+    def test_corsair_void_desligado_de_verdade_some(self):
+        sumiu = self.roda_void(lambda t: 51 if t > 30 else 177, 200)
+        self.assertTrue(sumiu and 45 <= sumiu[0] <= 55, sumiu)
 
     def test_corsair_void_na_tomada_desconta_o_excesso(self):
         f = nucleo.FiltroVoid()
@@ -437,6 +480,11 @@ class TestaConexoes(unittest.TestCase):
 
     def test_quem_so_dormiu_nao_avisa(self):
         self.assertEqual(self.roda([(100, {"m": False}), (110, {"m": True}), (150, {}), (200, {"m": False})]), [])
+
+    def test_trocar_de_leitor_nao_avisa(self):
+        c, v = nucleo.Conexoes(), dict(nome="Headset", nivel=50)
+        eventos = [e for t in range(300) for e in c.le({"void" if t < 100 or t > 200 else "cue": v}, t)]
+        self.assertEqual(eventos, [])
 
     def test_volta_da_suspensao_fica_em_silencio(self):
         c = nucleo.Conexoes()
