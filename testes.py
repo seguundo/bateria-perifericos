@@ -268,6 +268,102 @@ class TestaVersao130(unittest.TestCase):
             self.assertEqual(img.size[0], 510)
 
 
+class TestaVersao140(unittest.TestCase):
+    def setUp(self):
+        zera()
+
+    def test_corsair_void_interpreta_a_resposta(self):
+        self.assertEqual(leitores.interpreta_void([100, 0, 48, 177, 1]), (48, 1))         # resposta real
+        self.assertEqual(leitores.interpreta_void([100, 0, 0x80 | 48, 177, 5]), (48, 5))  # microfone erguido
+        self.assertEqual(leitores.interpreta_void([100, 0, 0, 51, 0]), (None, 0))         # headset desligado
+        self.assertIsNone(leitores.interpreta_void([0x66, 1, 2, 3, 4]))
+        self.assertIsNone(leitores.interpreta_void([]))
+
+    def test_corsair_void_na_tomada_desconta_o_excesso(self):
+        f = nucleo.FiltroVoid()
+        self.assertEqual(f.le(24, 1, 0), (24, False, False))
+        self.assertEqual(f.le(82, 5, 30), (28, True, True))
+        self.assertEqual(f.le(70, 5, 60), (28, True, True))          # não anda para trás carregando
+        self.assertEqual(f.le(100, 4, 90), (100, True, False))
+        self.assertEqual(f.le(100, 1, 91), (100, False, True))       # acabou de sair: leitura ainda não vale
+        self.assertEqual(f.le(94, 1, 120), (94, False, False))
+
+    def test_corsair_void_oscilacao_some_na_mediana(self):
+        f = nucleo.FiltroVoid()
+        self.assertEqual([f.le(n, 1, i * 30)[0] for i, n in enumerate([30, 30, 30, 35, 30, 28, 30])][2:], [30] * 5)
+
+    def test_conserta_historico_inflado(self):
+        antes = [[0, 24, 0], [240, 82, 0], [600, 86, 0], [1080, 37, 0], [1500, 36, 0]]
+        self.assertEqual(nucleo.conserta_void(antes),
+                         [[0, 24, 0], [240, 28, 1], [600, 32, 1], [1080, 37, 0], [1500, 36, 0]])
+
+    def test_migra_leva_historico_e_ordem(self):
+        nucleo.atualiza("m", "Mouse", "mouse", 50)
+        nucleo.atualiza("cue1", "Headset", "headset", 40)
+        nucleo.muda_config(ordem=["cue1", "m"], ocultos=["cue1"])
+        nucleo.migra("cue1", "void0a55")
+        cfg = nucleo.config()
+        self.assertEqual((cfg["ordem"], cfg["ocultos"]), (["void0a55", "m"], ["void0a55"]))
+        self.assertNotIn("cue1", cfg["conhecidos"])
+        self.assertEqual(lejson(nucleo.HISTORICO)["void0a55"][0][1], 40)
+        self.assertNotIn("cue1", nucleo.instantaneo())
+
+    def test_bluetooth_ignora_a_primeira_leitura(self):
+        leituras = iter([[("X", "Xbox Controller", 50)], [("X", "Xbox Controller", 78)]])
+        original, espera = leitores.bluetooth_com_bateria, leitores.espera
+        vistos = []
+
+        def para(_):
+            vistos.append({k: v["nivel"] for k, v in nucleo.instantaneo().items()})
+            return len(vistos) == 2
+        leitores.bluetooth_com_bateria, leitores.espera = lambda: next(leituras), para
+        try:
+            leitores.le_bluetooth()
+        finally:
+            leitores.bluetooth_com_bateria, leitores.espera = original, espera
+        self.assertEqual(vistos, [{}, {"btX": 78}])
+
+    def test_carga_com_nivel_parado(self):
+        agora = int(time.time())
+        nucleo._hist = {"x": [[agora - 1800, 11, 0], [agora - 1200, 10, 1], [agora - 600, 10, 1]]}
+        nucleo.estado["x"] = dict(nome="X", tipo="mouse", nivel=10, carregando=True, visto=agora, origem="")
+        self.assertTrue(nucleo.carga_sem_nivel("x"))
+        self.assertIsNone(nucleo.previsao("x"))
+        nucleo.estado["x"]["nivel"] = 12
+        self.assertFalse(nucleo.carga_sem_nivel("x"))
+
+    def test_recarga_usa_a_porcentagem_de_depois_da_tomada(self):
+        self.assertEqual(nucleo.ultima_recarga([[1, 10, 0], [2, 10, 1], [3, 10, 1], [4, 75, 0], [5, 74, 0]]), (4, 75))
+
+    def test_ritmo_ignora_queda_impossivel(self):
+        base = [[i * 600, 95 - i, 0] for i in range(12)]
+        falso = base + [[12 * 600 + i * 600, 40 - i, 0] for i in range(12)]
+        self.assertAlmostEqual(nucleo.ritmo(falso, False)[0], 6, delta=0.2)
+
+    def test_config_com_valor_estragado_usa_o_padrao(self):
+        os.makedirs(nucleo.PASTA_DADOS, exist_ok=True)
+        escreve(nucleo.CONFIG, json.dumps({"alerta": "abc", "ordem": None, "tamanho": 1, "aviso_cheio": False}))
+        cfg = nucleo.config()
+        self.assertEqual((cfg["alerta"], cfg["ordem"], cfg["tamanho"], cfg["aviso_cheio"]), (15, [], 1, False))
+
+    def test_logitech_headset_por_tensao(self):
+        original = leitores._hidpp
+        try:
+            leitores._hidpp = lambda *a, **k: bytes([3859 >> 8, 3859 & 0xFF, 0x03])
+            self.assertEqual(leitores._bateria_logi(None, None, 1, {0x1F20: 5}), (60, True))
+            leitores._hidpp = lambda *a, **k: bytes([0, 0, 0])                    # headset desligado
+            self.assertIsNone(leitores._bateria_logi(None, None, 1, {0x1F20: 5}))
+        finally:
+            leitores._hidpp = original
+
+    def test_faixa_nos_tres_estilos(self):
+        itens = [dict(chave="a", tipo="mouse", nivel=n, carregando=c, dormindo=z)
+                 for n, c, z in ((0, False, False), (100, True, False), (50, False, True))]
+        larguras = {e: bateria.desenha_faixa(itens, 48, 1.25, 15, e)[0].width for e in ("numero", "pilha", "compacto")}
+        self.assertGreater(larguras["pilha"], larguras["numero"])
+        self.assertGreater(larguras["pilha"], larguras["compacto"])
+
+
 class TestaAtalho(unittest.TestCase):
     def test_cria_e_le(self):
         destino = os.path.join(DADOS, "teste.lnk")

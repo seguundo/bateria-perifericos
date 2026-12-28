@@ -95,6 +95,72 @@ def le_attack_shark():
 
 
 # =====================================================================================
+# Corsair Void sem fio (Void, Void Pro, Void Elite): direto no receptor, sem precisar do iCUE.
+# Pergunta C9 64 (só leitura) e o receptor responde 64 ?? NN CC SS: NN = % (bit 7 = microfone
+# erguido), CC = 177 conectado, SS = 1 normal, 2 baixa, 3 crítica, 4 completa, 5 carregando.
+# Fontes: hid-corsair-void.c do núcleo do Linux e HeadsetControl. A resposta também chega
+# sozinha quando o headset liga, desliga ou entra na tomada.
+# =====================================================================================
+VOID = {0x0A0C: "Void Wireless", 0x0A2B: "Void Wireless", 0x1B23: "Void Wireless", 0x1B25: "Void Wireless",
+        0x1B27: "Void Wireless", 0x0A14: "Void Pro Wireless", 0x0A16: "Void Pro Wireless",
+        0x0A1A: "Void Pro Wireless", 0x0A51: "Void Elite Wireless", 0x0A55: "Void Elite Wireless",
+        0x0A75: "Void Elite Wireless"}
+VOID_CADA = 30                            # segundos entre as perguntas
+_void_direto = {}                         # chave -> True enquanto o receptor responde (aí o iCUE é ignorado)
+
+
+def interpreta_void(r):
+    """(% crua, status) de uma resposta do receptor; (None, 0) = headset desligado; None = outra mensagem."""
+    if not r or len(r) < 5 or r[0] != 0x64:
+        return None
+    if r[3] != 177 or r[4] not in (1, 2, 3, 4, 5):
+        return None, 0
+    return min(100, r[2] & 0x7F), r[4]
+
+
+def e_void(modelo):
+    m = modelo.lower()
+    return "void" in m and "wireless" in m and "v2" not in m
+
+
+def le_corsair_void():
+    while not nucleo.parar.is_set():
+        h = chave = None
+        try:
+            for d in _lista(0x1B1C, 0):
+                if d["product_id"] in VOID and d["usage_page"] == 0xFFC5 and d["usage"] == 1:
+                    chave, nome = f"void{d['product_id']:04x}", "Corsair " + VOID[d["product_id"]]
+                    h = _abre(d["path"])
+                    break
+            filtro, pergunta, sem_resposta = nucleo.FiltroVoid(), 0, 0
+            while h and not nucleo.parar.is_set():
+                if time.time() >= pergunta:
+                    if sem_resposta >= 3 or h.write(bytes([0xC9, 0x64])) < 0:
+                        break                                 # receptor mudo ou fora do USB: solta e recomeça
+                    pergunta, sem_resposta = time.time() + VOID_CADA, sem_resposta + 1
+                leitura = interpreta_void(h.read(64, 1000))
+                if leitura is None:
+                    continue
+                sem_resposta, _void_direto[chave] = 0, True
+                cru, status = leitura
+                if cru is None:
+                    some(chave)
+                    filtro = nucleo.FiltroVoid()
+                    continue
+                nivel, carregando, aproximado = filtro.le(cru, status)
+                atualiza(chave, nome, "headset", nivel, carregando, "receptor Corsair", aproximado)
+        except OSError:
+            pass                                              # receptor desconectado no meio da leitura
+        finally:
+            _fecha(h)
+            if chave:
+                _void_direto.pop(chave, None)
+                some(chave)
+        if espera(10):
+            return
+
+
+# =====================================================================================
 # Corsair: iCUE SDK oficial (o iCUE precisa estar aberto; aparelho desligado não informa)
 # =====================================================================================
 def le_corsair():
@@ -115,6 +181,10 @@ def le_corsair():
         try:
             devs, _ = sdk.get_devices(CorsairDeviceFilter(device_type_mask=CorsairDeviceType.CDT_All))
             for d in devs or []:
+                direto = next(iter(list(_void_direto)), None)
+                if direto and e_void(d.model):                # já vem direto do receptor, com o estado da carga
+                    nucleo.migra("cue" + d.device_id, direto, nucleo.conserta_void)
+                    continue
                 prop, e = sdk.read_device_property(d.device_id, CorsairDevicePropertyId.CDPI_BatteryLevel, 0)
                 if e == CorsairError.CE_Success and prop is not None:
                     chave = "cue" + d.device_id
@@ -223,15 +293,20 @@ def tipo_pelo_nome(nome):
 
 
 def le_bluetooth():
+    presentes = set()             # vistos na volta anterior
     while True:
-        vistos = set()
+        vistos, agora_presentes = set(), set()
         try:
             for ident, nome, nivel in bluetooth_com_bateria():
                 chave = "bt" + ident
+                agora_presentes.add(chave)
+                if chave not in presentes:
+                    continue      # ao conectar, o controle Xbox informa 50% falsos por uns segundos: espera a próxima
                 atualiza(chave, nome, tipo_pelo_nome(nome), nivel, False, "Bluetooth")
                 vistos.add(chave)
         except Exception:
             nucleo.erro("Bluetooth")
+        presentes = agora_presentes
         some_todos("bt", vistos)
         if espera(10):           # leitura nativa é leve: confere a cada 10 s
             return
@@ -306,6 +381,15 @@ def _nome_logi(longo, curto, aparelho, idx):
     return nome.decode("utf-8", "ignore").strip("\0 ") or None
 
 
+def _pct_tensao(mv):
+    nivel = 0
+    for (v1, p1), (v2, p2) in zip(TENSAO, TENSAO[1:]):
+        if mv >= v2:
+            nivel = p2 + (p1 - p2) * min(1, (mv - v2) / (v1 - v2))
+            break
+    return round(nivel)
+
+
 def _bateria_logi(longo, curto, aparelho, recursos):
     if recursos.get(0x1004):                       # Unified Battery
         r = _hidpp(longo, curto, aparelho, recursos[0x1004], 1)
@@ -321,13 +405,11 @@ def _bateria_logi(longo, curto, aparelho, recursos):
     if recursos.get(0x1001):                       # Battery Voltage
         r = _hidpp(longo, curto, aparelho, recursos[0x1001], 0)
         if r:
-            mv = (r[0] << 8) | r[1]
-            nivel = 0
-            for (v1, p1), (v2, p2) in zip(TENSAO, TENSAO[1:]):
-                if mv >= v2:
-                    nivel = p2 + (p1 - p2) * min(1, (mv - v2) / (v1 - v2))
-                    break
-            return round(nivel), bool(r[2] & 0x80)
+            return _pct_tensao((r[0] << 8) | r[1]), bool(r[2] & 0x80)
+    if recursos.get(0x1F20):                       # ADC Measurement: headsets (G733, G533, PRO X...), como no Solaar
+        r = _hidpp(longo, curto, aparelho, recursos[0x1F20], 0)
+        if r and r[2] & 0x01:                      # bit 0 = headset ligado; bit 1 = carregando
+            return _pct_tensao((r[0] << 8) | r[1]), bool(r[2] & 0x02)
     return None
 
 
@@ -364,7 +446,7 @@ def le_logitech():
                                 cache[ck] = None
                                 cache[("t",) + ck] = time.time()
                                 continue
-                            recursos = {f: _indice(longo, curto, aparelho, f) for f in (0x1004, 0x1000, 0x1001)}
+                            recursos = {f: _indice(longo, curto, aparelho, f) for f in (0x1004, 0x1000, 0x1001, 0x1F20)}
                             if not any(recursos.values()):
                                 cache[ck] = None
                                 cache[("t",) + ck] = time.time()
@@ -549,7 +631,7 @@ def le_headsetcontrol():
                                timeout=20, creationflags=SEM_JANELA)
             for chave, nome, nivel, carregando, vendor in interpreta_headsetcontrol(r.stdout or ""):
                 # Corsair já vem pelo iCUE quando ele está aberto: não mostra duas vezes
-                if vendor in ("0x1b1c", "1b1c") and any(k.startswith("cue") for k in nucleo.instantaneo()):
+                if vendor in ("0x1b1c", "1b1c") and any(k.startswith(("cue", "void")) for k in nucleo.instantaneo()):
                     continue
                 if nivel is None:
                     anterior = nucleo.instantaneo().get(chave)
@@ -582,5 +664,5 @@ def _resiliente(leitor):
     return roda
 
 
-LEITORES = [_resiliente(f) for f in (le_attack_shark, le_corsair, le_bluetooth, le_logitech, le_razer,
-                                     le_headsetcontrol)]
+LEITORES = [_resiliente(f) for f in (le_attack_shark, le_corsair_void, le_corsair, le_bluetooth, le_logitech,
+                                     le_razer, le_headsetcontrol)]

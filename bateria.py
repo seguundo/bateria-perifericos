@@ -67,6 +67,26 @@ def desenha_raio(d, x, meio, escala, cor):
     return w
 
 
+def desenha_pilha(img, x, meio, escala, nivel, cor, cor_carga):
+    """Pilha deitada com a carga por dentro (22×11 px), desenhada 4x maior e reduzida: cantos lisos."""
+    k = 4
+    w, h = round(22 * escala), round(11 * escala)
+    g = Image.new("RGBA", (w * k, h * k), cor[:3] + (0,))
+    d = ImageDraw.Draw(g)
+    u = escala * k
+    corpo = w * k - 2.5 * u
+    d.rounded_rectangle((0, 0, corpo - 1, h * k - 1), radius=3 * u, outline=cor[:3] + (170,), width=max(1, round(u)))
+    d.rounded_rectangle((corpo + 0.5 * u, h * k * 0.32, w * k - 1, h * k * 0.68), radius=0.8 * u, fill=cor[:3] + (170,))
+    folga = 2 * u
+    cheio = max(1.5 * u, (corpo - 2 * folga) * nivel / 100)
+    d.rounded_rectangle((folga, folga, folga + cheio, h * k - 1 - folga), radius=min(1.5 * u, cheio / 2), fill=cor_carga)
+    if cor[3] < 255:                                      # dormindo: a pilha inteira mais apagada
+        g.putalpha(g.getchannel("A").point(lambda a: a * cor[3] // 255))
+    g = g.resize((w, h), Image.LANCZOS)
+    img.alpha_composite(g, (round(x), round(meio - h / 2)))
+    return w
+
+
 def tema_claro():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
@@ -85,11 +105,12 @@ def itens_visiveis(cfg):
     return lista
 
 
-def desenha_faixa(itens, altura, escala, alerta):
+def desenha_faixa(itens, altura, escala, alerta, estilo="numero"):
     """Devolve (imagem RGBA, regiões [(x0, x1, chave)]). Fundo com alfa 1: dá para clicar e arrastar."""
     claro = tema_claro()
     cor = (0, 0, 0, 255) if claro else (255, 255, 255, 255)
     vermelho = (196, 43, 28, 255) if claro else (255, 110, 100, 255)
+    verde = (15, 123, 15, 255) if claro else (108, 203, 95, 255)
     f_icone = fonte(("SegoeIcons.ttf", "segmdl2.ttf"), round(17 * escala))
     f_txt = fonte_texto(round(12 * escala))                 # mesmo corpo do relógio
     pad, gap_icone, gap_item = round(6 * escala), round(4 * escala), round(16 * escala)
@@ -98,12 +119,13 @@ def desenha_faixa(itens, altura, escala, alerta):
     medidor = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     blocos, largura = [], pad
     for i, it in enumerate(itens):
-        txt = f"{it['nivel']}%"
+        txt = "" if estilo == "compacto" else f"{it['nivel']}%"
+        w_pilha = 0 if estilo == "numero" else round(22 * escala) + (gap_icone if txt else 0)
         wi = medidor.textlength(GLIFO.get(it["tipo"], G_BLUETOOTH), font=f_icone)
         wtx = medidor.textlength(txt, font=f_txt)
         wr = gap_raio + w_raio if it["carregando"] else 0
         blocos.append((it, txt, wi, wtx, wr))
-        largura += wi + gap_icone + wtx + wr + (gap_item if i < len(itens) - 1 else 0)
+        largura += wi + gap_icone + w_pilha + wtx + wr + (gap_item if i < len(itens) - 1 else 0)
     largura = int(largura + pad + 1)
 
     img = Image.new("RGBA", (max(largura, 1), altura), (0, 0, 0, 1))
@@ -118,6 +140,9 @@ def desenha_faixa(itens, altura, escala, alerta):
             c, raio = c[:3] + (125,), cor[:3] + (125,)
         d.text((x, meio), GLIFO.get(it["tipo"], G_BLUETOOTH), font=f_icone, fill=c, anchor="lm")
         x += wi + gap_icone
+        if estilo != "numero":
+            carga = verde if it["carregando"] else c[:3] + (255,)
+            x += desenha_pilha(img, x, meio, escala, it["nivel"], c, carga) + (gap_icone if txt else 0)
         d.text((x, meio + round(0.5 * escala)), txt, font=f_txt, fill=c, anchor="lm")
         x += wtx
         if wr:
@@ -343,6 +368,11 @@ kernel32.OpenProcess.restype = wt.HANDLE
 kernel32.CloseHandle.argtypes = [wt.HANDLE]
 kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
 kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+user32.WindowFromPoint.restype = wt.HWND
+user32.WindowFromPoint.argtypes = [wt.POINT]
+user32.GetAncestor.restype = wt.HWND
+user32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
 user32.DestroyWindow.argtypes = [wt.HWND]
@@ -542,9 +572,8 @@ def jogo_exclusivo():
     return False
 
 
-def monitor_em_tela_cheia(ignorar):
-    """Retângulo do monitor onde há um jogo/vídeo em tela cheia em primeiro plano, ou None."""
-    fg = user32.GetForegroundWindow()
+def monitor_da_janela_cheia(fg, ignorar):
+    """Retângulo do monitor que a janela cobre inteiro (jogo ou vídeo em tela cheia), ou None."""
     if not fg or fg in ignorar or not user32.IsWindowVisible(fg):
         return None
     nome = ctypes.create_unicode_buffer(64)
@@ -562,6 +591,15 @@ def monitor_em_tela_cheia(ignorar):
     if r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom:
         return (m.left, m.top, m.right, m.bottom)
     return None
+
+
+def janela_sobre(r):
+    """A janela que está de fato na frente da ponta esquerda desta barra de tarefas (0 = nenhuma que conte).
+    Pega o vídeo em tela cheia na segunda tela enquanto a pessoa trabalha na primeira."""
+    h = user32.GetAncestor(user32.WindowFromPoint(wt.POINT(r.left + 2, (r.top + r.bottom) // 2)), 2)   # GA_ROOT
+    if h and user32.GetWindowLongW(h, -20) & WS_EX_TRANSPARENT:       # camada que não pega clique (overlay)
+        return 0
+    return h
 
 
 def barras():
@@ -597,16 +635,22 @@ class Faixa:
         self.visivel = False
         self.arrastando = False
         self.barra_rect = None
+        self.cheia_seguidas = 0      # há quantos segundos esta tela está em tela cheia
 
-    def atualiza(self, tb, r, bandeja_esq, itens, cfg, cheia, candidata=False):
+    def atualiza(self, tb, r, bandeja_esq, itens, cfg, cheia, exclusivo=False):
         self.barra_rect = (r.left, r.top, r.right, r.bottom)
         m = monitor_de(tb)
         barra_escondida = r.top >= m.bottom - 6 or r.bottom <= m.top + 6      # "ocultar a barra automaticamente"
         barra_vertical = (r.right - r.left) < (r.bottom - r.top)
-        if not itens or barra_escondida or barra_vertical or (cheia and cheia == (m.left, m.top, m.right, m.bottom)):
+        if not itens or barra_escondida or barra_vertical:
             self.esconde()
             return
-        if candidata:            # pode ser jogo em tela cheia: não mexe por cima dele até confirmar
+        # some na hora se o Windows confirma jogo em tela cheia; senão espera 2 s (não some por um piscar)
+        self.cheia_seguidas = self.cheia_seguidas + 1 if cheia else 0
+        if self.cheia_seguidas >= 2 or (cheia and exclusivo):
+            self.esconde()
+            return
+        if cheia:            # pode ser jogo em tela cheia: não mexe por cima dele até confirmar
             return
         try:
             esc = user32.GetDpiForWindow(tb) / 96
@@ -616,10 +660,10 @@ class Faixa:
         altura = r.bottom - r.top
         chave = (tuple((i["chave"], i["tipo"], i["nivel"], i["carregando"], i.get("dormindo"), i.get("piscou"))
                        for i in itens),
-                 altura, esc_txt, tema_claro(), cfg["alerta"])
+                 altura, esc_txt, tema_claro(), cfg["alerta"], cfg["estilo"])
         if chave != self.ultimo:
             self.ultimo = chave
-            self.img, self.regioes = desenha_faixa(itens, altura, esc_txt, cfg["alerta"])
+            self.img, self.regioes = desenha_faixa(itens, altura, esc_txt, cfg["alerta"], cfg["estilo"])
             self.img_nova = True
         w, h = self.img.size
         margem = cfg["margens"].get(self.id)
@@ -712,6 +756,7 @@ class Painel:
                                            WS_POPUP, 0, 0, 1, 1, None, None, kernel32.GetModuleHandleW(None), None)
         JANELAS[self.hwnd] = self
         self.chave = None
+        self.onde = self.desenhado = None
         self.fechado = (None, 0)
 
     def alterna(self, faixa, chave, centro_x):
@@ -728,14 +773,29 @@ class Painel:
         if not v:
             return
         self.app.dica.esconde()
-        img = painel.desenha(v, nucleo.historico(chave), nucleo.previsao(chave), esc, tema_claro(), fonte_texto)
-        w, h = img.size
-        x = min(max(centro_x - w // 2, m.left + 8), m.right - w - 8)
-        pinta(self.hwnd, img, x, junto_da_barra(barra[1], barra[3], h, m, round(10 * esc)))
-        self.chave = chave
+        self.chave, self.onde, self.desenhado = chave, (barra, m, esc, centro_x), None
+        self.atualiza()
         para_frente(self.hwnd)
         user32.ShowWindow(self.hwnd, 5)
         user32.SetForegroundWindow(self.hwnd)      # com o foco, clicar fora fecha
+
+    def atualiza(self):
+        """Redesenha se algo mudou (o painel aberto acompanha a % e a carga na hora)."""
+        v = nucleo.instantaneo().get(self.chave)
+        if not v:
+            return self.esconde()                  # o aparelho desligou
+        barra, m, esc, centro_x = self.onde
+        previsao = nucleo.previsao(self.chave)
+        estado = (v["nivel"], v["carregando"], v.get("dormindo"), previsao, tema_claro(), int(time.time() / 60))
+        if estado == self.desenhado:
+            return
+        self.desenhado = estado
+        img = painel.desenha(v, nucleo.historico(self.chave), previsao, esc, tema_claro(), fonte_texto,
+                             glifo=GLIFO.get(v["tipo"], G_BLUETOOTH), sem_nivel=nucleo.carga_sem_nivel(self.chave),
+                             alerta=nucleo.config()["alerta"])
+        w, h = img.size
+        x = min(max(centro_x - w // 2, m.left + 8), m.right - w - 8)
+        pinta(self.hwnd, img, x, junto_da_barra(barra[1], barra[3], h, m, round(10 * esc)))
 
     def esconde(self):
         if self.chave is not None:
@@ -771,6 +831,10 @@ class Dica:
         fraca = not v["carregando"] and v["nivel"] <= nucleo.config()["alerta"]
         prev = nucleo.previsao(chave)
         linhas = [(v["nome"][:40], "titulo"), (f"{v['nivel']}% · {estado}", "alerta" if fraca else "normal")]
+        if nucleo.carga_sem_nivel(chave):
+            prev = "A % certa aparece ao tirar da tomada"
+        elif v["carregando"] and v["nivel"] >= 100:
+            prev = "Carga completa"
         linhas.append((prev or "Previsão: aprendendo o ritmo de uso…", "normal"))
         visto = int(time.time() - v["visto"])
         quando = "agora" if visto < 60 else f"há {visto // 60} min"
@@ -904,8 +968,6 @@ class App:
         self.nova_versao = None
         self.piscando = {}           # chave -> até quando o ícone pisca
         self.pisca = False
-        self.cheia_seguidas = 0
-        self.cheia_candidata = False
         self.avisados_fraca, self.avisados_cheio, self.avisados_critica = set(), set(), set()
         self.avisados_som = set()
         self.ultimo_salvo = self.ultimo_limpeza = time.time()
@@ -940,11 +1002,9 @@ class App:
         self.bandeja.dica("\n".join(f"{i['nome'][:30]}: {i['nivel']}%" + (" ⚡" if i["carregando"] else "")
                                      + (" (dormindo)" if i.get("dormindo") else "")
                                      for i in todos) or f"{APP}: nenhum periférico lido")
-        cheia = monitor_em_tela_cheia(set(JANELAS))
-        self.cheia_seguidas = self.cheia_seguidas + 1 if cheia else 0
-        self.cheia_candidata = bool(cheia)           # enquanto for candidata, ninguém joga a faixa para a frente
-        # some na hora se o Windows confirma jogo em tela cheia; senão espera 2 s (não some por um piscar)
-        cheia = cheia if (self.cheia_seguidas >= 2 or (cheia and jogo_exclusivo())) else None
+        minhas = set(JANELAS)
+        foco = monitor_da_janela_cheia(user32.GetForegroundWindow(), minhas)
+        exclusivo = bool(foco) and jogo_exclusivo()
         presentes = set()
         for id_barra, tb, r, esq in barras():
             if cfg["monitores"] == "principal" and id_barra != "principal":
@@ -952,9 +1012,15 @@ class App:
             presentes.add(id_barra)
             if id_barra not in self.faixas:
                 self.faixas[id_barra] = Faixa(self, id_barra)
-            self.faixas[id_barra].atualiza(tb, r, esq, itens, cfg, cheia, self.cheia_candidata)
+            m = monitor_de(tb)
+            tela = (m.left, m.top, m.right, m.bottom)
+            # cada tela por si: a que está com jogo ou vídeo esconde a faixa, as outras seguem atualizando
+            cheia = foco == tela or monitor_da_janela_cheia(janela_sobre(r), minhas) == tela
+            self.faixas[id_barra].atualiza(tb, r, esq, itens, cfg, cheia, exclusivo and foco == tela)
         for id_barra in [i for i in self.faixas if i not in presentes]:
             self.faixas.pop(id_barra).destroi()
+        if self.painel.chave is not None:
+            self.painel.atualiza()
         self.confere_avisos(cfg)
         self.confere_noite(cfg)
         if time.time() - self.ultimo_limpeza > 300:   # esquece as janelas "intocáveis" de vez em quando
@@ -988,10 +1054,11 @@ class App:
             elif v["carregando"] or v["nivel"] > cfg["alerta"] + 5:
                 self.avisados_fraca.discard(chave)
                 self.avisados_critica.discard(chave)
-            if cfg["aviso_cheio"] and v["carregando"] and v["nivel"] >= 100:
+            if cfg["aviso_cheio"] and v["carregando"] and v["nivel"] >= min(100, cfg["cheio_em"]):
                 if chave not in self.avisados_cheio:
                     self.avisados_cheio.add(chave)
-                    avisa("Carga completa", f"{v['nome']} está com 100%. Já pode tirar da tomada.")
+                    titulo = "Carga completa" if v["nivel"] >= 100 else "Já carregou o suficiente"
+                    avisa(titulo, f"{v['nome']} está com {v['nivel']}%. Já pode tirar da tomada.")
             elif not v["carregando"]:
                 self.avisados_cheio.discard(chave)
 
@@ -1016,7 +1083,7 @@ class App:
         achou = None
         for f in self.faixas.values():
             if f.visivel:
-                if not self.cheia_candidata and coberta_por_outro(f.hwnd, f.ignorados):   # ex.: clicou na barra
+                if not f.cheia_seguidas and coberta_por_outro(f.hwnd, f.ignorados):   # ex.: clicou na barra
                     para_frente(f.hwnd)
                     acima = coberta_por_outro(f.hwnd, f.ignorados)
                     if acima:       # continua coberta mesmo depois de subir: janela que ninguém consegue passar

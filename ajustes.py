@@ -11,6 +11,7 @@ import nucleo
 
 _aberta = threading.Lock()
 TAMANHOS = {"Pequeno": 0.85, "Normal": 1.0, "Grande": 1.2}
+ESTILOS = {"Número": "numero", "Pilha e número": "pilha", "Só a pilha": "compacto"}
 
 
 def abre():
@@ -65,10 +66,14 @@ class Ajustes:
         estilo.configure("Titulo.TLabel", font=("Segoe UI Variable Text Semibold", 11))
         estilo.configure("Apoio.TLabel", font=("Segoe UI Variable Text", 9), foreground=self.apoio)
 
-        f = ttk.Frame(self.raiz, padding=(20, 16, 20, 18))
-        f.grid(sticky="nsew")
+        # duas colunas: a janela cabe até em notebook com zoom de 150%
+        corpo = ttk.Frame(self.raiz, padding=(20, 16, 20, 18))
+        corpo.grid(sticky="nsew")
+        f, g = ttk.Frame(corpo), ttk.Frame(corpo)
+        f.grid(row=0, column=0, sticky="new")
+        g.grid(row=0, column=1, sticky="new", padx=(36, 0))
         f.columnconfigure(0, weight=1)
-        self.linha = 0
+        g.columnconfigure(0, weight=1)
 
         self.titulo(f, "Onde mostrar")
         self.monitores = tk.StringVar(value=cfg["monitores"])
@@ -79,30 +84,15 @@ class Ajustes:
         nome_tam = min(TAMANHOS, key=lambda n: abs(TAMANHOS[n] - cfg["tamanho"]))
         self.tamanho = tk.StringVar(value=nome_tam)
         self.campo(f, "Tamanho dos ícones",
-                   ttk.Combobox(f, textvariable=self.tamanho, values=list(TAMANHOS), state="readonly", width=9))
+                   ttk.Combobox(f, textvariable=self.tamanho, values=list(TAMANHOS), state="readonly", width=14))
+        nome_estilo = next((n for n, e in ESTILOS.items() if e == cfg["estilo"]), "Número")
+        self.estilo = tk.StringVar(value=nome_estilo)
+        self.campo(f, "Mostrar a bateria como",
+                   ttk.Combobox(f, textvariable=self.estilo, values=list(ESTILOS), state="readonly", width=14))
         self.mostrar_ate = tk.IntVar(value=cfg["mostrar_ate"])
         self.campo(f, "Mostrar quando a bateria estiver em até (%)",
                    ttk.Spinbox(f, from_=5, to=100, increment=5, textvariable=self.mostrar_ate, width=7),
                    apoio="Deixe em 100 para mostrar sempre.")
-
-        self.titulo(f, "Avisos")
-        self.alerta = tk.IntVar(value=cfg["alerta"])
-        self.campo(f, "Bateria fraca em (%)",
-                   ttk.Spinbox(f, from_=5, to=50, increment=5, textvariable=self.alerta, width=7))
-        self.aviso_fraca = tk.BooleanVar(value=cfg["aviso_fraca"])
-        self.item(f, ttk.Checkbutton(f, text="Avisar quando a bateria ficar fraca", variable=self.aviso_fraca))
-        self.aviso_cheio = tk.BooleanVar(value=cfg["aviso_cheio"])
-        self.item(f, ttk.Checkbutton(f, text="Avisar quando terminar de carregar", variable=self.aviso_cheio))
-        self.som = tk.BooleanVar(value=cfg["som_critico"])
-        self.item(f, ttk.Checkbutton(f, text="Tocar um som quando estiver acabando (5%)", variable=self.som))
-        self.aviso_noite = tk.BooleanVar(value=cfg["aviso_noite"])
-        self.item(f, ttk.Checkbutton(f, text="Avisar à noite o que não aguenta o dia seguinte",
-                                     variable=self.aviso_noite))
-        self.hora_noite = tk.IntVar(value=cfg["hora_noite"])
-        self.campo(f, "Hora do aviso da noite",
-                   ttk.Spinbox(f, from_=0, to=23, increment=1, textvariable=self.hora_noite, width=7))
-        self.procurar = tk.BooleanVar(value=cfg["procurar_versao"])
-        self.item(f, ttk.Checkbutton(f, text="Avisar quando sair versão nova no GitHub", variable=self.procurar))
 
         self.titulo(f, "Periféricos")
         self.item(f, ttk.Label(f, text="Marque os que aparecem na barra. As setas mudam a ordem.", style="Apoio.TLabel"),
@@ -121,8 +111,31 @@ class Ajustes:
         self.lista.columnconfigure(1, weight=1)
         self.desenha_lista()
 
-        botoes = ttk.Frame(f)
-        botoes.grid(row=self.linha, column=0, columnspan=2, sticky="e", pady=(20, 0))
+        self.titulo(g, "Avisos")
+        self.alerta = tk.IntVar(value=cfg["alerta"])
+        self.campo(g, "Bateria fraca em (%)",
+                   ttk.Spinbox(g, from_=5, to=50, increment=5, textvariable=self.alerta, width=7))
+        self.aviso_fraca = tk.BooleanVar(value=cfg["aviso_fraca"])
+        self.item(g, ttk.Checkbutton(g, text="Avisar quando a bateria ficar fraca", variable=self.aviso_fraca))
+        self.aviso_cheio = tk.BooleanVar(value=cfg["aviso_cheio"])
+        self.item(g, ttk.Checkbutton(g, text="Avisar quando terminar de carregar", variable=self.aviso_cheio))
+        self.cheio_em = tk.IntVar(value=cfg["cheio_em"])
+        self.campo(g, "Considerar carregado em (%)",
+                   ttk.Spinbox(g, from_=50, to=100, increment=5, textvariable=self.cheio_em, width=7),
+                   apoio="Tirar da tomada em 80% ajuda a bateria a durar mais anos.")
+        self.som = tk.BooleanVar(value=cfg["som_critico"])
+        self.item(g, ttk.Checkbutton(g, text="Tocar um som quando estiver acabando (5%)", variable=self.som))
+        self.aviso_noite = tk.BooleanVar(value=cfg["aviso_noite"])
+        self.item(g, ttk.Checkbutton(g, text="Avisar à noite o que não aguenta o dia seguinte",
+                                     variable=self.aviso_noite))
+        self.hora_noite = tk.IntVar(value=cfg["hora_noite"])
+        self.campo(g, "Hora do aviso da noite",
+                   ttk.Spinbox(g, from_=0, to=23, increment=1, textvariable=self.hora_noite, width=7))
+        self.procurar = tk.BooleanVar(value=cfg["procurar_versao"])
+        self.item(g, ttk.Checkbutton(g, text="Avisar quando sair versão nova no GitHub", variable=self.procurar))
+
+        botoes = ttk.Frame(corpo)
+        botoes.grid(row=1, column=0, columnspan=2, sticky="e", pady=(20, 0))
         ttk.Button(botoes, text="Cancelar", command=self.raiz.destroy, width=10).grid(row=0, column=0, padx=(0, 8))
         ttk.Button(botoes, text="Salvar", command=self.salva, style=self.destaque, width=10).grid(row=0, column=1)
         self.raiz.bind("<Escape>", lambda e: self.raiz.destroy())
@@ -135,23 +148,26 @@ class Ajustes:
         self.raiz.deiconify()
 
     # --- montagem ---
+    @staticmethod
+    def proxima(f):
+        """Próxima linha livre desta coluna."""
+        return f.grid_size()[1]
+
     def titulo(self, f, texto):
-        ttk.Label(f, text=texto, style="Titulo.TLabel").grid(row=self.linha, column=0, columnspan=2, sticky="w",
-                                                             pady=(14 if self.linha else 0, 6))
-        self.linha += 1
+        n = self.proxima(f)
+        ttk.Label(f, text=texto, style="Titulo.TLabel").grid(row=n, column=0, columnspan=2, sticky="w",
+                                                             pady=(14 if n else 0, 6))
 
     def item(self, f, widget, pady=(0, 2)):
-        widget.grid(row=self.linha, column=0, columnspan=2, sticky="we", pady=pady)
-        self.linha += 1
+        widget.grid(row=self.proxima(f), column=0, columnspan=2, sticky="we", pady=pady)
 
     def campo(self, f, rotulo, widget, apoio=None):
-        ttk.Label(f, text=rotulo).grid(row=self.linha, column=0, sticky="w", pady=(2, 2))
-        widget.grid(row=self.linha, column=1, sticky="e", padx=(16, 0), pady=(2, 2))
-        self.linha += 1
+        n = self.proxima(f)
+        ttk.Label(f, text=rotulo).grid(row=n, column=0, sticky="w", pady=(2, 2))
+        widget.grid(row=n, column=1, sticky="e", padx=(16, 0), pady=(2, 2))
         if apoio:
-            ttk.Label(f, text=apoio, style="Apoio.TLabel").grid(row=self.linha, column=0, columnspan=2, sticky="w",
+            ttk.Label(f, text=apoio, style="Apoio.TLabel").grid(row=n + 1, column=0, columnspan=2, sticky="w",
                                                                 pady=(0, 4))
-            self.linha += 1
 
     def barra_escura(self):
         """Barra de título escura quando o Windows está no tema escuro (como os apps do sistema)."""
@@ -212,6 +228,8 @@ class Ajustes:
         nucleo.muda_config(
             monitores=self.monitores.get(),
             tamanho=TAMANHOS.get(self.tamanho.get(), 1.0),
+            estilo=ESTILOS.get(self.estilo.get(), "numero"),
+            cheio_em=numero(self.cheio_em, 50, 100, 100),
             mostrar_ate=numero(self.mostrar_ate, 5, 100, 100),
             alerta=numero(self.alerta, 5, 50, 15),
             aviso_fraca=self.aviso_fraca.get(),

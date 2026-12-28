@@ -1,5 +1,23 @@
 # Notas de atualização
 
+## 1.4.0 (28/12/2026): headset lido direto, sem o iCUE, e visual novo
+
+### Correções
+- **Headset Corsair Void:** agora é lido direto do receptor (o iCUE nem precisa estar aberto) e informa de verdade quando está carregando. Na tomada, o headset infla a % em 40 a 55 pontos (24% virava 82%): o programa desconta isso e avisa que a % certa aparece ao tirar da tomada. O histórico antigo é corrigido e aproveitado sozinho. A % não fica mais oscilando.
+- **Controle Xbox:** mostrava 50% falsos nos primeiros 10 s de cada conexão. Agora espera a segunda leitura.
+- **Tela cheia em duas telas:** com um jogo em uma tela, a faixa da outra parava de atualizar; e com um vídeo na segunda tela, a faixa voltava por cima dele ao clicar na primeira. Agora cada tela é tratada por si.
+- **Mouse na tomada:** alguns aparelhos (como o X11) deixam a % parada enquanto carregam. O programa percebe e explica, em vez de prometer uma previsão. A "última recarga" usa a % de depois de tirar da tomada.
+- **Previsão:** ignora quedas impossíveis (leitura errada do aparelho).
+- **Ajustes protegidos:** arquivo preso pelo antivírus por um instante não é mais tratado como corrompido; valor estragado volta ao padrão em vez de travar a faixa.
+
+### Novidades
+- **Três estilos na barra** (Ajustes): número, pilha e número, ou só a pilha.
+- **Painel redesenhado:** ícone, barra de carga e gráfico com sombra; acompanha a % enquanto está aberto.
+- **Considerar carregado em X%:** dá para ser avisado em 80%, por exemplo.
+- **Ajustes em duas colunas:** cabe em notebook com zoom.
+- **Headsets Logitech** que informam a bateria por tensão (G733, G533, PRO X). Ainda não testado com aparelho real.
+- **Testes:** 40 (12 novos).
+
 ## 1.3.1 (17/12/2026): não fecha mais sozinho
 
 - **Correção:** o programa podia fechar sozinho de vez em quando. Os leitores da Logitech e da Razer procuravam aparelhos no mesmo instante, e a biblioteca USB (hidapi) não aguenta isso. Agora um espera o outro.

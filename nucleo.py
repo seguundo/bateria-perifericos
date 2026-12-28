@@ -8,7 +8,7 @@ import time
 import traceback
 
 APP = "Bateria dos Periféricos"
-VERSAO = "1.3.1"
+VERSAO = "1.4.0"
 ORDEM_TIPO = {"headset": 0, "mouse": 1, "teclado": 2, "controle": 3, "bluetooth": 4}
 REPO = "seguundo/bateria-perifericos"          # onde procurar versão nova (troque se fizer um fork)
 PASTA_DADOS = os.path.join(os.environ.get("APPDATA", "."), "BateriaPerifericos")
@@ -18,10 +18,12 @@ HISTORICO = os.path.join(PASTA_DADOS, "historico.json")
 PADRAO = {
     "monitores": "todos",        # "todos" ou "principal"
     "tamanho": 1.0,              # 0.85 pequeno, 1.0 normal, 1.2 grande
+    "estilo": "numero",          # "numero", "pilha" (pilha + número) ou "compacto" (só a pilha)
     "mostrar_ate": 100,          # só mostra periféricos com bateria <= isto (100 = sempre)
     "alerta": 15,                # % de bateria fraca (número vermelho + aviso)
     "aviso_fraca": True,
     "aviso_cheio": True,         # avisa quando terminar de carregar
+    "cheio_em": 100,             # % em que esse aviso sai (80, por exemplo, poupa a bateria)
     "aviso_noite": True,         # "carregue antes de parar": avisa se não aguenta o uso de amanhã
     "hora_noite": 22,            # a partir de que hora esse aviso aparece
     "som_critico": True,         # som quando a bateria está acabando (ajuda em tela cheia)
@@ -47,8 +49,15 @@ _hist_sujo = False
 def _le_json(caminho, padrao):
     """Lê um JSON do tipo esperado. Se estiver corrompido, guarda uma cópia (.corrompido) em vez de apagar."""
     try:
-        with open(caminho, encoding="utf-8") as f:
-            dados = json.load(f)
+        for tentativa in range(10):
+            try:
+                with open(caminho, encoding="utf-8") as f:
+                    dados = json.load(f)
+                break
+            except PermissionError:            # antivírus ou backup segurando o arquivo: não é corrompido, espera
+                if tentativa == 9:
+                    raise
+                time.sleep(0.2)
         if isinstance(dados, type(padrao)):
             return dados
         raise ValueError("tipo inesperado")
@@ -87,7 +96,22 @@ def _carrega():
 def config():
     """Cópia da configuração atual (com os valores padrão preenchidos). Pode ser alterada à vontade."""
     with trava:
-        return copy.deepcopy({**PADRAO, **_carrega()})
+        lido = {k: v for k, v in _carrega().items() if k not in PADRAO or _mesmo_tipo(v, PADRAO[k])}
+        return copy.deepcopy({**PADRAO, **lido})
+
+
+def _mesmo_tipo(valor, padrao):
+    """Valor estragado no config.json (texto no lugar de número...) é ignorado e vale o padrão."""
+    if isinstance(padrao, (int, float)) and not isinstance(padrao, bool):
+        return isinstance(valor, (int, float)) and not isinstance(valor, bool)
+    return isinstance(valor, type(padrao))
+
+
+def _le_historico():
+    """Histórico do disco, sem pontos estragados."""
+    def bom(p):
+        return isinstance(p, list) and len(p) == 3 and all(isinstance(n, (int, float)) for n in p)
+    return {k: [p for p in v if bom(p)] for k, v in _le_json(HISTORICO, {}).items() if isinstance(v, list)}
 
 
 def muda_config(**valores):
@@ -118,13 +142,14 @@ def salva():
 SONECA = 30 * 60      # aparelho dormindo continua na barra (apagado) por este tempo
 
 
-def atualiza(chave, nome, tipo, nivel, carregando=False, origem=""):
-    """Os leitores chamam isto a cada leitura. tipo: headset, mouse, teclado, controle ou bluetooth."""
+def atualiza(chave, nome, tipo, nivel, carregando=False, origem="", aproximado=False):
+    """Os leitores chamam isto a cada leitura. tipo: headset, mouse, teclado, controle ou bluetooth.
+    aproximado: o aparelho não informa a % certa agora (ex.: Corsair Void na tomada)."""
     global _cfg_sujo
     nivel = max(0, min(100, int(nivel)))
     with trava:
         estado[chave] = dict(nome=nome, tipo=tipo, nivel=nivel, carregando=bool(carregando),
-                             visto=time.time(), origem=origem)
+                             visto=time.time(), origem=origem, aproximado=bool(aproximado))
         conhecidos = _carrega().setdefault("conhecidos", {})
         if conhecidos.get(chave) != {"nome": nome, "tipo": tipo}:
             conhecidos[chave] = {"nome": nome, "tipo": tipo}
@@ -138,7 +163,7 @@ def esquece(chave):
     global _hist
     with trava:
         if _hist is None:                       # ainda não leu o histórico: lê agora para apagar de verdade
-            _hist = _le_json(HISTORICO, {})
+            _hist = _le_historico()
         cfg = _carrega()
         cfg.get("conhecidos", {}).pop(chave, None)
         for lista in ("ordem", "ocultos"):
@@ -147,6 +172,31 @@ def esquece(chave):
         if _hist and _hist.pop(chave, None) is not None:
             _hist_sujo = True
         _cfg_sujo = True
+    salva()
+
+
+def migra(antiga, nova, conserta=None):
+    """O mesmo aparelho passou a ser lido por outro leitor: leva junto histórico, ordem e "escondido"."""
+    global _cfg_sujo, _hist, _hist_sujo
+    with trava:
+        cfg = _carrega()
+        if _hist is None:
+            _hist = _le_historico()
+        if antiga not in cfg.get("conhecidos", {}) and antiga not in _hist:
+            return
+        cfg.get("conhecidos", {}).pop(antiga, None)
+        for lista in ("ordem", "ocultos"):
+            if antiga in cfg.get(lista, []):
+                cfg[lista] = [nova if k == antiga else k for k in cfg[lista] if k != nova]
+        avisada = cfg.get("noite_avisada", {}).pop(antiga, None)
+        if avisada:
+            cfg["noite_avisada"].setdefault(nova, avisada)
+        velhos = _hist.pop(antiga, [])
+        if conserta:
+            velhos = conserta(velhos)
+        _hist[nova] = sorted(velhos + _hist.get(nova, []), key=lambda p: p[0])
+        estado.pop(antiga, None)
+        _cfg_sujo = _hist_sujo = True
     salva()
 
 
@@ -240,6 +290,61 @@ class DetectaCarga:
         return self.carregando
 
 
+INFLADO = 54          # o Corsair Void na tomada informa uns 54 pontos a mais que o real (até o teto de 100)
+
+
+class FiltroVoid:
+    """Transforma as leituras cruas do Corsair Void em (%, carregando, aproximado).
+
+    Na bateria: mediana das últimas 5, porque a % oscila até ±7 de uma leitura para outra.
+    Na tomada: a % vem inflada; desconta o excesso e nunca mostra menos do que tinha antes de carregar.
+    """
+    ASSENTA = 10      # segundos depois de sair da tomada em que a leitura ainda não vale
+
+    def __init__(self):
+        self.leituras, self.ultimo, self.na_tomada, self.saiu = [], None, False, None
+
+    def le(self, cru, status, agora=None):
+        """status do receptor: 1 normal, 2 baixa, 3 crítica, 4 carga completa, 5 carregando."""
+        agora = time.time() if agora is None else agora
+        if status in (4, 5):
+            self.leituras, self.na_tomada, self.saiu = [], True, None
+            if status == 4:
+                self.ultimo = 100
+                return 100, True, False
+            self.ultimo = min(99, max(self.ultimo or 0, cru - INFLADO))
+            return self.ultimo, True, True
+        if self.na_tomada:
+            self.na_tomada, self.saiu = False, agora
+        if self.saiu is not None:
+            if agora - self.saiu < self.ASSENTA:
+                return self.ultimo, False, True
+            self.saiu = None
+        self.leituras = self.leituras[-4:] + [cru]
+        self.ultimo = sorted(self.leituras)[len(self.leituras) // 2]
+        return self.ultimo, False, False
+
+
+def conserta_void(pontos):
+    """Limpa o histórico gravado pelo iCUE até a versão 1.3.1: trechos na tomada tinham a % inflada
+    e quase sempre estavam marcados como "na bateria" (subida de 25+ pontos em poucos minutos)."""
+    saida, na_tomada = [], False
+    for i, (t, n, _) in enumerate(pontos):
+        if i:
+            ta, na, _ = pontos[i - 1]
+            perto = t - ta <= 15 * 60
+            if not na_tomada and perto and n - na >= 25:
+                na_tomada = True
+            elif na_tomada and (not perto or na - n >= 15):
+                na_tomada = False
+        if na_tomada:
+            antes = saida[-1][1] if saida else 0
+            saida.append([t, min(99, max(antes, n - INFLADO)), 1])
+        else:
+            saida.append([t, n, 0])
+    return saida
+
+
 def instantaneo():
     with trava:
         return {k: dict(v) for k, v in estado.items()}
@@ -252,7 +357,7 @@ DIAS_HISTORICO = 30
 def _registra(chave, nivel, carregando):
     global _hist, _hist_sujo
     if _hist is None:
-        _hist = _le_json(HISTORICO, {})
+        _hist = _le_historico()
     pontos = _hist.setdefault(chave, [])
     agora = int(time.time())
     if pontos:
@@ -278,6 +383,8 @@ def ritmo(pontos, carregando):
     """
     sinal = 1 if carregando else -1
     trechos, atual = [], []
+    # queda de 20+ pontos de uma vez é leitura errada, a não ser em aparelho que só informa poucos degraus
+    degraus = len({p[1] for p in pontos}) <= 8
     for p in pontos:
         if bool(p[2]) != carregando:
             atual and trechos.append(atual)
@@ -286,7 +393,7 @@ def ritmo(pontos, carregando):
         if atual:
             dt = p[0] - atual[-1][0]
             salto = (p[1] - atual[-1][1]) * -sinal        # andou no sentido contrário
-            if dt > LACUNA or salto >= 8:                 # PC desligado ou outra carga
+            if dt > LACUNA or salto >= 8 or (salto <= -20 and not degraus):                 # PC desligado ou outra carga
                 trechos.append(atual)
                 atual = []
         atual.append(p)
@@ -324,7 +431,9 @@ def previsao(chave):
     with trava:
         pontos = list((_hist or {}).get(chave, []))
         atual = estado.get(chave)
-    if not atual or len(pontos) < 2:
+    if not atual or len(pontos) < 2 or atual.get("aproximado"):
+        return None
+    if carga_sem_nivel(chave):
         return None
     carregando = atual["carregando"]
     if (carregando and atual["nivel"] >= 100) or (not carregando and atual["nivel"] <= 0):
@@ -342,6 +451,24 @@ def previsao(chave):
     dias = round(falta / por_dia)
     extra = f" (uns {dias} dias)" if dias >= 2 else ""
     return f"Restam ≈ {texto} de uso{extra}"
+
+
+def carga_sem_nivel(chave):
+    """Está carregando, mas o aparelho não informa a % durante a carga (Corsair Void) ou a deixa
+    parada há 15 min ou mais (Attack Shark X11)?"""
+    with trava:
+        v = dict(estado.get(chave) or {})
+        pontos = list((_hist or {}).get(chave, []))
+    if not v or not v["carregando"] or v["nivel"] >= 100:
+        return False
+    if v.get("aproximado"):
+        return True
+    inicio = None
+    for t, n, c in reversed(pontos):
+        if not c or n != v["nivel"]:
+            break
+        inicio = t
+    return inicio is not None and time.time() - inicio >= 15 * 60
 
 
 def horas_por_dia(pontos, agora=None):
@@ -368,6 +495,8 @@ def ultima_recarga(pontos):
     fim = None
     for a, b in zip(pontos, pontos[1:]):
         if b[2]:
+            fim = (b[0], b[1])
+        elif a[2] and b[1] > a[1]:            # saiu da tomada: agora sim o aparelho diz a % certa
             fim = (b[0], b[1])
         elif b[1] - a[1] >= 12:               # subiu de uma vez: carregou com o programa sem ver
             fim = (b[0], b[1])

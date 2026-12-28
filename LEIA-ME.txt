@@ -27,7 +27,7 @@ COMO ADAPTAR PARA OS SEUS PERIFÉRICOS (com o Claude Code)
    - Pare o mouse em cima de um ícone para ver os detalhes.
    - Botão direito em cima: Ajustes, "Iniciar com o Windows" e "Sair".
 
-Já funciona sem adaptar: aparelhos Bluetooth, Logitech, Razer, Corsair (com o iCUE aberto),
+Já funciona sem adaptar: aparelhos Bluetooth, Logitech, Razer, Corsair Void, outros Corsair (com o iCUE aberto),
 mouse Attack Shark X11 e, com o headsetcontrol.exe na pasta, headsets SteelSeries/HyperX.
 
 Precisa do Python instalado (o Claude instala o resto). Não tem .exe de propósito:

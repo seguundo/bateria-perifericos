@@ -1,7 +1,7 @@
 """Desenho do painel (clique no ícone): nome, %, previsão, última recarga e gráfico dos últimos 7 dias."""
 import time
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 DIAS = 7
 LACUNA = 30 * 60                       # mais que isto sem leitura: a linha é interrompida
@@ -30,7 +30,7 @@ def _meia_noite(hora):
     return int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1)))
 
 
-def desenha(v, pontos, previsao, escala, claro, fonte, agora=None):
+def desenha(v, pontos, previsao, escala, claro, fonte, agora=None, glifo="", sem_nivel=False, alerta=15):
     """Imagem RGBA do painel. v = leitura atual; pontos = [[hora, %, carregando]]; fonte(tam, peso)."""
     import nucleo
     agora = time.time() if agora is None else agora
@@ -46,7 +46,10 @@ def desenha(v, pontos, previsao, escala, claro, fonte, agora=None):
     verde = (15, 123, 15, 255) if claro else (108, 203, 95, 255)
     azul = (0, 95, 184, 255) if claro else (96, 205, 255, 255)
 
-    w, h, pad = e(340), e(240), e(14)
+    vermelho = (196, 43, 28, 255) if claro else (255, 110, 100, 255)
+    destaque = verde if v["carregando"] else vermelho if v["nivel"] <= alerta else azul
+
+    w, h, pad = e(340), e(256), e(16)
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((0, 0, w - 1, h - 1), radius=e(9), fill=fundo, outline=borda)
@@ -54,19 +57,41 @@ def desenha(v, pontos, previsao, escala, claro, fonte, agora=None):
     f_num, f_tit, f_txt = fonte(e(22), "Semibold Text"), fonte(e(13), "Semibold Text"), fonte(e(12), "Regular")
     f_eixo = fonte(e(11), "Regular")
     nivel = f"{v['nivel']}%"
-    d.text((w - pad, e(24)), nivel, font=f_num, fill=forte, anchor="rm")
+    d.text((w - pad, e(24)), nivel, font=f_num, fill=vermelho if destaque == vermelho else forte, anchor="rm")
     nome = v["nome"]
-    while d.textlength(nome, font=f_tit) > w - 3 * pad - d.textlength(nivel, font=f_num) and len(nome) > 4:
+    x_nome = pad
+    if glifo:
+        try:
+            d.text((pad, e(24)), glifo, font=ImageFont.truetype("SegoeIcons.ttf", e(17)), fill=forte, anchor="lm")
+            x_nome = pad + e(25)
+        except OSError:
+            pass
+    while d.textlength(nome, font=f_tit) > w - 2 * pad - x_nome - d.textlength(nivel, font=f_num) and len(nome) > 4:
         nome = nome[:-2] + "…"
-    d.text((pad, e(24)), nome, font=f_tit, fill=forte, anchor="lm")
+    d.text((x_nome, e(24)), nome, font=f_tit, fill=forte, anchor="lm")
     estado = "Dormindo" if v.get("dormindo") else "Carregando" if v["carregando"] else "Na bateria"
-    d.text((pad, e(46)), previsao or f"{estado} · previsão ainda aprendendo", font=f_txt, fill=apoio, anchor="lm")
+    if sem_nivel:
+        linha = "Carregando · a % certa aparece ao tirar da tomada"
+    elif v["carregando"] and v["nivel"] >= 100:
+        linha = "Carga completa"
+    else:
+        linha = previsao or f"{estado} · previsão ainda aprendendo"
+    d.text((pad, e(62)), linha, font=f_txt, fill=apoio, anchor="lm")
     rec = nucleo.ultima_recarga(pontos)
     texto = f"Última recarga {_quando(rec[0], agora)}, até {rec[1]}%" if rec else "Nenhuma recarga registrada ainda"
-    d.text((pad, e(64)), texto, font=f_txt, fill=apoio, anchor="lm")
+    d.text((pad, e(80)), texto, font=f_txt, fill=apoio, anchor="lm")
+
+    # barra de carga, no estilo das Configurações do Windows
+    barra = Image.new("RGBA", ((w - 2 * pad) * 4, e(4) * 4), (0, 0, 0, 0))
+    b = ImageDraw.Draw(barra)
+    b.rounded_rectangle((0, 0, barra.width - 1, barra.height - 1), radius=barra.height / 2, fill=grade)
+    if v["nivel"] > 0:
+        cheio = max(barra.height, barra.width * v["nivel"] / 100)
+        b.rounded_rectangle((0, 0, cheio - 1, barra.height - 1), radius=barra.height / 2, fill=destaque)
+    img.alpha_composite(barra.resize((w - 2 * pad, e(4)), Image.LANCZOS), (pad, e(43)))
 
     # gráfico
-    x0, x1, y0, y1 = pad + e(30), w - pad, e(88), h - e(34)
+    x0, x1, y0, y1 = pad + e(28), w - pad, e(106), h - e(34)
     inicio = _meia_noite(agora - (DIAS - 1) * 86400)
     fim = inicio + DIAS * 86400
 
@@ -99,6 +124,12 @@ def desenha(v, pontos, previsao, escala, claro, fonte, agora=None):
     camada = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
     c = ImageDraw.Draw(camada)
     esp = e(2) * k
+    contorno = [(px(p[0]) * k, py(p[1]) * k) for trecho in trechos for p in _suaviza(trecho)]
+    if len(contorno) > 1:                            # sombra suave embaixo da linha
+        c.polygon(contorno + [(contorno[-1][0], y1 * k), (contorno[0][0], y1 * k)], fill=azul[:3] + (30,))
+    for a, b in zip(trechos, trechos[1:]):           # desligado entre um uso e outro: ligação bem fraca
+        c.line((px(a[-1][0]) * k, py(_suaviza(a)[-1][1]) * k, px(b[0][0]) * k, py(_suaviza(b)[0][1]) * k),
+               fill=apoio[:3] + (60,), width=k)
     for trecho in trechos:
         t = _suaviza(trecho)
         xy = [(px(p[0]) * k, py(p[1]) * k) for p in t]
